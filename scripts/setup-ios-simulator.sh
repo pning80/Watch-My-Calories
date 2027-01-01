@@ -81,13 +81,13 @@ sys.exit("ERROR: No available iPhone simulator found for iOS 18+ runtimes.")
 PY
 )"
 
-xcrun simctl boot "$SIM_UDID" 2>/dev/null || true
-xcrun simctl bootstatus "$SIM_UDID" -b
+xcrun simctl boot "$SIM_UDID" >&2 2>/dev/null || true
+xcrun simctl bootstatus "$SIM_UDID" -b >&2
 
 if [ "$SEED_PHOTO" = true ]; then
     SAMPLE_PHOTO="$ROOT/WatchMyCalories/WatchMyCalories/DevelopmentAssets.xcassets/FoodPhoto1.imageset/FoodPhoto1.jpeg"
     if [ -f "$SAMPLE_PHOTO" ]; then
-        xcrun simctl addmedia "$SIM_UDID" "$SAMPLE_PHOTO"
+        xcrun simctl addmedia "$SIM_UDID" "$SAMPLE_PHOTO" >&2
         echo "Seeded simulator photo library with FoodPhoto1.jpeg" >&2
     fi
 fi
