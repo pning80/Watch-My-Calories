@@ -13,10 +13,15 @@ class CameraManager: NSObject, ObservableObject {
     // Marked nonisolated so background threads can access them.
     nonisolated public let session = AVCaptureSession()
     nonisolated private let output = AVCapturePhotoOutput()
+    // Accessed strictly on `CameraManager.sessionQueue`.
+    nonisolated(unsafe) private var videoDevice: AVCaptureDevice?
     
     @Published var alert: CameraError?
     @Published var capturedImages: [UIImage] = []
     @Published var isCapturing: Bool = false
+    @Published var hasTorch: Bool = false
+    @Published var isTorchOn: Bool = false
+    @Published var zoomFactor: CGFloat = 1.0
 
     #if targetEnvironment(simulator)
     private static let defaultSimulatorPhotos = ["FoodPhoto1", "FoodPhoto2", "FoodPhoto3", "FoodPhoto4", "FoodPhoto5"]
@@ -64,10 +69,17 @@ class CameraManager: NSObject, ObservableObject {
     
     deinit {
         NotificationCenter.default.removeObserver(self)
-        // Fire and forget stop
+        // Fire and forget stop + torch reset without capturing `self`
         let sessionToStop = session
-        // Use the static queue directly to avoid capturing 'self'
+        let deviceToReset = videoDevice
         CameraManager.sessionQueue.async {
+            if let device = deviceToReset, device.hasTorch, device.torchMode != .off {
+                do {
+                    try device.lockForConfiguration()
+                    device.torchMode = .off
+                    device.unlockForConfiguration()
+                } catch {}
+            }
             if sessionToStop.isRunning {
                 sessionToStop.stopRunning()
             }
@@ -90,11 +102,13 @@ class CameraManager: NSObject, ObservableObject {
     
     func stop() {
         #if targetEnvironment(simulator)
+        isTorchOn = false
         return
         #endif
         
         CameraManager.sessionQueue.async { [weak self] in
             guard let self = self else { return }
+            self.applyTorchOnSessionQueue(enabled: false)
             if self.session.isRunning {
                 self.session.stopRunning()
             }
@@ -119,12 +133,89 @@ class CameraManager: NSObject, ObservableObject {
     func reset() {
         capturedImages.removeAll()
         isCapturing = false
+        setTorch(enabled: false)
+        zoomFactor = 1.0
+        setZoom(factor: 1.0)
+    }
+
+    func toggleTorch() {
+        #if targetEnvironment(simulator)
+        return
+        #endif
+
+        CameraManager.sessionQueue.async { [weak self] in
+            guard let self = self else { return }
+            let nextEnabled = (self.videoDevice?.torchMode ?? .off) != .on
+            self.applyTorchOnSessionQueue(enabled: nextEnabled)
+        }
+    }
+
+    func setTorch(enabled: Bool) {
+        #if targetEnvironment(simulator)
+        isTorchOn = false
+        return
+        #endif
+
+        CameraManager.sessionQueue.async { [weak self] in
+            guard let self = self else { return }
+            self.applyTorchOnSessionQueue(enabled: enabled)
+        }
+    }
+
+    func setZoom(factor: CGFloat) {
+        #if targetEnvironment(simulator)
+        zoomFactor = min(max(factor, 1.0), 5.0)
+        return
+        #endif
+
+        CameraManager.sessionQueue.async { [weak self] in
+            guard let self = self, let device = self.videoDevice else { return }
+            let maxZoom = min(device.activeFormat.videoMaxZoomFactor, 5.0)
+            let clamped = min(max(factor, 1.0), maxZoom)
+            guard abs(clamped - device.videoZoomFactor) > 0.01 else { return }
+
+            do {
+                try device.lockForConfiguration()
+                device.videoZoomFactor = clamped
+                device.unlockForConfiguration()
+                Task { @MainActor in
+                    self.zoomFactor = clamped
+                }
+            } catch {
+                // Ignore transient configuration lock failures during gestures
+            }
+        }
     }
     
     // MARK: - Private Non-Isolated Helpers
     
     // These methods run on the background queue (sessionQueue).
     // They are 'nonisolated' so they don't block the Main Actor.
+
+    nonisolated private func applyTorchOnSessionQueue(enabled: Bool) {
+        guard let device = self.videoDevice, device.hasTorch else {
+            Task { @MainActor in self.isTorchOn = false }
+            return
+        }
+        if enabled && !device.isTorchAvailable {
+            Task { @MainActor in self.isTorchOn = false }
+            return
+        }
+        let targetMode: AVCaptureDevice.TorchMode = enabled ? .on : .off
+        if device.torchMode == targetMode {
+            Task { @MainActor in self.isTorchOn = enabled }
+            return
+        }
+        do {
+            try device.lockForConfiguration()
+            device.torchMode = targetMode
+            device.unlockForConfiguration()
+            let actualOn = device.torchMode == .on
+            Task { @MainActor in self.isTorchOn = actualOn }
+        } catch {
+            Task { @MainActor in self.isTorchOn = device.torchMode == .on }
+        }
+    }
     
     nonisolated private func performStartup() {
         do {
@@ -191,7 +282,12 @@ class CameraManager: NSObject, ObservableObject {
             return
         }
 
+        self.videoDevice = device
+        let deviceHasTorch = device.hasTorch
         session.commitConfiguration()
+        Task { @MainActor in
+            self.hasTorch = deviceHasTorch
+        }
     }
     
     nonisolated private func performCapture() {
@@ -243,6 +339,11 @@ class CameraManager: NSObject, ObservableObject {
 // MARK: - Delegate
 extension CameraManager: AVCapturePhotoCaptureDelegate {
     nonisolated func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
+        // Extinguish continuous torch as soon as capture completes and photo review opens.
+        CameraManager.sessionQueue.async { [weak self] in
+            self?.applyTorchOnSessionQueue(enabled: false)
+        }
+
         if let error = error {
             Task { @MainActor in
                 self.isCapturing = false

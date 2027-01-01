@@ -266,4 +266,73 @@ final class EstimationReviewTests: WatchMyCaloriesUITestBase {
         XCTAssertTrue(backOnCamera || backOnDashboard,
                       "After AI consent decline, user should return to camera or dashboard")
     }
+
+    // MARK: - v1.6.0 Interactive Scan Results (Portion Scaling & Item Removal)
+
+    func testPortionPickerScalesTotalAndLogsScaledCalories() {
+        startEstimation()
+        advanceToSuccessUI()
+
+        let portionPicker = app.descendants(matching: .any)["review_portionPicker"].firstMatch
+        XCTAssertTrue(portionPicker.waitForExistence(timeout: 3), "Portion picker should appear on scan results")
+
+        let halfButton = app.buttons["0.5× portion"]
+        XCTAssertTrue(halfButton.waitForExistence(timeout: 3))
+        halfButton.tap()
+
+        // 450 kcal * 0.5 = 225 kcal
+        XCTAssertTrue(app.staticTexts["225 kcal"].waitForExistence(timeout: 3),
+                      "Total Added should update to 225 kcal at 0.5x portion")
+
+        let doneButton = app.buttons["review_doneButton"]
+        XCTAssertTrue(doneButton.waitForExistence(timeout: 3))
+        doneButton.tap()
+
+        let consumed = app.otherElements["dashboard_consumedCalories"]
+        XCTAssertTrue(consumed.waitForExistence(timeout: 5))
+        XCTAssertTrue(consumed.label.hasPrefix("225 of"),
+                      "Dashboard should reflect scaled 225 kcal; got: \(consumed.label)")
+    }
+
+    func testRemoveItemUpdatesTotalAndSupportsUndo() {
+        startEstimation()
+        advanceToSuccessUI()
+
+        XCTAssertTrue(app.staticTexts["450 kcal"].waitForExistence(timeout: 3))
+
+        let removeButton = app.buttons.matching(identifier: "review_removeItemButton").firstMatch
+        XCTAssertTrue(removeButton.waitForExistence(timeout: 3))
+        removeButton.tap()
+
+        let undoButton = app.buttons["Undo"]
+        XCTAssertTrue(undoButton.waitForExistence(timeout: 3), "Undo banner should appear after removing an item")
+        XCTAssertFalse(app.staticTexts["450 kcal"].exists, "Total should decrease after removing an item")
+
+        undoButton.tap()
+        XCTAssertTrue(app.staticTexts["450 kcal"].waitForExistence(timeout: 3),
+                      "Tapping Undo should restore total back to 450 kcal")
+    }
+
+    func testRemoveAllItemsShowsAllItemsRemovedWithHittableDone() {
+        startEstimation()
+        advanceToSuccessUI()
+
+        // Mock estimation returns 2 items; remove both
+        let removeButtons = app.buttons.matching(identifier: "review_removeItemButton")
+        XCTAssertTrue(removeButtons.firstMatch.waitForExistence(timeout: 3))
+        removeButtons.firstMatch.tap()
+        XCTAssertTrue(removeButtons.firstMatch.waitForExistence(timeout: 3))
+        removeButtons.firstMatch.tap()
+
+        XCTAssertTrue(app.staticTexts["All Items Removed"].waitForExistence(timeout: 3),
+                      "Removing all items should display All Items Removed")
+
+        let doneButton = app.buttons["review_doneButton"]
+        XCTAssertTrue(doneButton.exists && doneButton.isHittable,
+                      "Done button must remain pinned and hittable after removing all items")
+        doneButton.tap()
+
+        XCTAssertTrue(app.buttons["dashboard_emptyStateCard"].waitForExistence(timeout: 5),
+                      "Dashboard should stay empty when all scanned items were removed")
+    }
 }

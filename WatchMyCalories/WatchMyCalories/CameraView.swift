@@ -7,12 +7,14 @@ struct CameraView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
 
+    var appColorScheme: ColorScheme = .light
     var onImagesCaptured: ([UIImage], MealType) -> Void
 
     @State private var photoToReview: UIImage?
     @State private var selectedMealType: MealType = MealType.from(date: Date())
     @State private var cameraAuthStatus: AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .video)
     @State private var showEstimateDisclaimer = false
+    @State private var baseZoomFactor: CGFloat = 1.0
     @ObservedObject private var store = SettingsStore.shared
     @ScaledMetric(relativeTo: .largeTitle) private var glyph64: CGFloat = 64
 
@@ -20,6 +22,7 @@ struct CameraView: View {
         #if targetEnvironment(simulator)
         return false
         #else
+        if case .unauthorized = model.alert { return true }
         return cameraAuthStatus == .denied || cameraAuthStatus == .restricted
         #endif
     }
@@ -53,6 +56,7 @@ struct CameraView: View {
                             withAnimation {
                                 photoToReview = nil
                                 selectedMealType = MealType.from(date: Date())
+                                baseZoomFactor = 1.0
                                 model.reset()
                             }
                         }) {
@@ -84,9 +88,18 @@ struct CameraView: View {
                     .padding(.bottom, 50)
                 }
             } else {
-                // Camera preview
+                // Camera preview with pinch-to-zoom
                 CameraPreview(session: model.session)
                     .ignoresSafeArea()
+                    .gesture(
+                        MagnifyGesture()
+                            .onChanged { value in
+                                model.setZoom(factor: baseZoomFactor * value.magnification)
+                            }
+                            .onEnded { _ in
+                                baseZoomFactor = model.zoomFactor
+                            }
+                    )
 
                 VStack {
                     LinearGradient(colors: [.black.opacity(0.6), .clear], startPoint: .top, endPoint: .bottom)
@@ -101,6 +114,25 @@ struct CameraView: View {
 
                 VStack {
                     Spacer()
+
+                    if model.zoomFactor > 1.05 {
+                        Button {
+                            withAnimation(.snappy) {
+                                baseZoomFactor = 1.0
+                                model.setZoom(factor: 1.0)
+                            }
+                        } label: {
+                            Text(String(format: "%.1f×", model.zoomFactor))
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(Capsule().fill(Color.black.opacity(0.55)))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Zoom \(String(format: "%.1f", model.zoomFactor))x, tap to reset")
+                        .padding(.bottom, 12)
+                    }
 
                     Button(action: {
                         let generator = UIImpactFeedbackGenerator(style: .heavy)
@@ -125,7 +157,10 @@ struct CameraView: View {
                 }
             }
         }
-        .onAppear { model.start() }
+        .onAppear {
+            baseZoomFactor = 1.0
+            model.start()
+        }
         .onDisappear { model.stop() }
         .onChange(of: model.capturedImages.count) {
             if let image = model.capturedImages.first {
@@ -145,10 +180,13 @@ struct CameraView: View {
                 }
                 showEstimateDisclaimer = false
             }
+            .preferredColorScheme(appColorScheme)
         }
         .onChange(of: scenePhase) {
             if scenePhase == .active {
                 cameraAuthStatus = AVCaptureDevice.authorizationStatus(for: .video)
+            } else {
+                model.setTorch(enabled: false)
             }
         }
         .alert(isPresented: Binding<Bool>(
@@ -194,6 +232,8 @@ struct CameraView: View {
 
             Spacer()
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.cwBackground.ignoresSafeArea())
     }
 }
 

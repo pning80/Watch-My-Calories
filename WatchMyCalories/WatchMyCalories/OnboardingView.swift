@@ -8,7 +8,7 @@ struct OnboardingView: View {
     @State private var currentStep = 0
     @State private var isFinishing = false
     @State private var healthRequested = false
-    @StateObject private var healthKitManager = HealthKitManager()
+    @EnvironmentObject private var healthKitManager: HealthKitManager
 
     // Profile state
     @State private var heightFeet: Int = 5

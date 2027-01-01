@@ -1,0 +1,274 @@
+name: iOS CI
+
+on:
+  pull_request:
+    paths:
+      - 'WatchMyCalories/**'
+      - 'Ads/AdMob-iOS.xcconfig'
+      - 'scripts/check-ios-hygiene.sh'
+      - 'scripts/list-ios-ui-test-shard.sh'
+      - 'scripts/setup-ios-simulator.sh'
+      - 'scripts/summarize-xcresult.sh'
+      - '.github/workflows/ios-ci.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'WatchMyCalories/**'
+      - 'Ads/AdMob-iOS.xcconfig'
+      - 'scripts/check-ios-hygiene.sh'
+      - 'scripts/list-ios-ui-test-shard.sh'
+      - 'scripts/setup-ios-simulator.sh'
+      - 'scripts/summarize-xcresult.sh'
+      - '.github/workflows/ios-ci.yml'
+  workflow_dispatch:
+    inputs:
+      run_parity_snapshots:
+        description: 'Run ParitySnapshotTests (Light + Dark) and upload PNG screenshots'
+        type: boolean
+        default: false
+
+concurrency:
+  group: ios-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PROJECT_PATH: WatchMyCalories/WatchMyCalories.xcodeproj
+  SCHEME: WatchMyCalories
+
+jobs:
+  # Fast static gate: verifies project.pbxproj registration, version parity with
+  # project.yml, XML plist validity, and AdMob/secret hygiene before spinning up macOS runners.
+  ios-static-hygiene:
+    name: iOS static hygiene
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run iOS static hygiene checks
+        run: bash scripts/check-ios-hygiene.sh
+
+  # Full Swift unit test suite (WatchMyCaloriesTests) on iOS Simulator with code coverage.
+  ios-unit-tests:
+    name: iOS unit tests
+    needs: [ios-static-hygiene]
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Inspect Xcode environment
+        run: |
+          xcodebuild -version
+          xcrun simctl list runtimes available
+
+      - name: Cache Swift Package Manager dependencies
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/spm-packages
+          key: ios-spm-${{ runner.os }}-${{ hashFiles('WatchMyCalories/WatchMyCalories.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+          restore-keys: |
+            ios-spm-${{ runner.os }}-
+
+      - name: Select and boot iOS Simulator
+        id: sim
+        run: |
+          SIM_UDID="$(bash scripts/setup-ios-simulator.sh)"
+          echo "udid=$SIM_UDID" >> "$GITHUB_OUTPUT"
+
+      - name: Run WatchMyCaloriesTests
+        run: |
+          set -o pipefail
+          RESULT_BUNDLE="${{ runner.temp }}/ios-unit-tests.xcresult"
+          rm -rf "$RESULT_BUNDLE"
+          xcodebuild test \
+            -project "$PROJECT_PATH" \
+            -scheme "$SCHEME" \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            -clonedSourcePackagesDirPath "${{ runner.temp }}/spm-packages" \
+            -only-testing:WatchMyCaloriesTests \
+            -enableCodeCoverage YES \
+            -resultBundlePath "$RESULT_BUNDLE" \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGNING_REQUIRED=NO \
+            DEVELOPMENT_TEAM=""
+
+      - name: Publish unit test summary
+        if: always()
+        run: bash scripts/summarize-xcresult.sh "iOS Unit Tests (WatchMyCaloriesTests)" "${{ runner.temp }}/ios-unit-tests.xcresult"
+
+      - name: Upload .xcresult on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-unit-tests-xcresult
+          path: ${{ runner.temp }}/ios-unit-tests.xcresult
+          retention-days: 7
+
+  # Compiles the Release device build (arm64 iphoneos, unsigned) to verify
+  # #if !targetEnvironment(simulator) hardware camera/App Attest code and
+  # #if !DEBUG release configuration with whole-module optimization.
+  ios-release-build:
+    name: iOS Release device build
+    needs: [ios-static-hygiene]
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Inspect Xcode environment
+        run: xcodebuild -version
+
+      - name: Cache Swift Package Manager dependencies
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/spm-packages
+          key: ios-spm-${{ runner.os }}-${{ hashFiles('WatchMyCalories/WatchMyCalories.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+          restore-keys: |
+            ios-spm-${{ runner.os }}-
+
+      - name: Build WatchMyCalories (Release, generic/platform=iOS)
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project "$PROJECT_PATH" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -clonedSourcePackagesDirPath "${{ runner.temp }}/spm-packages" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM=""
+
+  # Runs all functional XCUITests (auto-discovered and balanced across 5 parallel shards,
+  # excluding ParitySnapshotTests) with software keyboard enabled and sample photo seeded.
+  ios-ui-tests:
+    name: iOS UI tests (shard ${{ matrix.shard }}/5)
+    needs: [ios-static-hygiene]
+    runs-on: macos-15
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Inspect Xcode environment
+        run: xcodebuild -version
+
+      - name: Cache Swift Package Manager dependencies
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/spm-packages
+          key: ios-spm-${{ runner.os }}-${{ hashFiles('WatchMyCalories/WatchMyCalories.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+          restore-keys: |
+            ios-spm-${{ runner.os }}-
+
+      - name: Select, configure, and boot iOS Simulator
+        id: sim
+        run: |
+          SIM_UDID="$(bash scripts/setup-ios-simulator.sh --seed-photo)"
+          echo "udid=$SIM_UDID" >> "$GITHUB_OUTPUT"
+
+      - name: Run WatchMyCaloriesUITests (shard ${{ matrix.shard }}/5)
+        run: |
+          set -o pipefail
+          RESULT_BUNDLE="${{ runner.temp }}/ios-ui-tests-shard-${{ matrix.shard }}.xcresult"
+          rm -rf "$RESULT_BUNDLE"
+
+          ONLY_TESTING_ARGS=()
+          while IFS= read -r line; do
+            [ -n "$line" ] && ONLY_TESTING_ARGS+=("$line")
+          done < <(bash scripts/list-ios-ui-test-shard.sh "${{ matrix.shard }}" 5)
+
+          echo "Running flags: ${ONLY_TESTING_ARGS[*]}"
+
+          xcodebuild test \
+            -project "$PROJECT_PATH" \
+            -scheme "$SCHEME" \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            -clonedSourcePackagesDirPath "${{ runner.temp }}/spm-packages" \
+            "${ONLY_TESTING_ARGS[@]}" \
+            -retry-tests-on-failure \
+            -test-iterations 2 \
+            -resultBundlePath "$RESULT_BUNDLE" \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGNING_REQUIRED=NO \
+            DEVELOPMENT_TEAM=""
+
+      - name: Publish UI test summary
+        if: always()
+        run: bash scripts/summarize-xcresult.sh "iOS UI Tests (Shard ${{ matrix.shard }}/5)" "${{ runner.temp }}/ios-ui-tests-shard-${{ matrix.shard }}.xcresult"
+
+      - name: Upload .xcresult on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-ui-tests-shard-${{ matrix.shard }}-xcresult
+          path: ${{ runner.temp }}/ios-ui-tests-shard-${{ matrix.shard }}.xcresult
+          retention-days: 7
+
+  # Optional on-demand parity snapshot harness (Light + Dark PNG attachments) via workflow_dispatch.
+  ios-parity-snapshots:
+    name: iOS parity snapshots (Light + Dark)
+    if: github.event_name == 'workflow_dispatch' && inputs.run_parity_snapshots == true
+    needs: [ios-static-hygiene]
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Swift Package Manager dependencies
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/spm-packages
+          key: ios-spm-${{ runner.os }}-${{ hashFiles('WatchMyCalories/WatchMyCalories.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+          restore-keys: |
+            ios-spm-${{ runner.os }}-
+
+      - name: Select, configure, and boot iOS Simulator
+        id: sim
+        run: |
+          SIM_UDID="$(bash scripts/setup-ios-simulator.sh --seed-photo)"
+          echo "udid=$SIM_UDID" >> "$GITHUB_OUTPUT"
+
+      - name: Capture Light and Dark parity snapshots
+        run: |
+          set -o pipefail
+          OUT_DIR="${{ runner.temp }}/parity-snapshots"
+          mkdir -p "$OUT_DIR/light" "$OUT_DIR/dark"
+
+          for mode in light dark; do
+            xcrun simctl ui "${{ steps.sim.outputs.udid }}" appearance "$mode"
+            RESULT_BUNDLE="${{ runner.temp }}/parity-${mode}.xcresult"
+            rm -rf "$RESULT_BUNDLE"
+            xcodebuild test \
+              -project "$PROJECT_PATH" \
+              -scheme "$SCHEME" \
+              -configuration Debug \
+              -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+              -clonedSourcePackagesDirPath "${{ runner.temp }}/spm-packages" \
+              -only-testing:WatchMyCaloriesUITests/ParitySnapshotTests \
+              -resultBundlePath "$RESULT_BUNDLE" \
+              CODE_SIGN_IDENTITY="-" \
+              CODE_SIGNING_REQUIRED=NO \
+              DEVELOPMENT_TEAM=""
+            xcrun xcresulttool export attachments \
+              --path "$RESULT_BUNDLE" \
+              --output-path "$OUT_DIR/$mode" || true
+          done
+
+      - name: Upload parity snapshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-parity-snapshots
+          path: ${{ runner.temp }}/parity-snapshots
+          retention-days: 14

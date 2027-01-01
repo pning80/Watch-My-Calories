@@ -44,6 +44,7 @@ object AccessibilityTags {
         const val CALORIES = "manualEntry_calories"
         const val QUANTITY = "manualEntry_quantity"
         const val MEAL_PICKER = "manualEntry_mealPicker"
+        const val DATE_PICKER = "manualEntry_datePicker"
         const val SAVE_BUTTON = "manualEntry_saveButton"
         const val CANCEL_BUTTON = "manualEntry_cancelButton"
     }
@@ -70,11 +71,12 @@ object AccessibilityTags {
     object PhotoLibrary {
         const val CHOOSE_AGAIN_BUTTON = "photoLibrary_chooseAgainButton"
         const val USE_PHOTO_BUTTON = "photoLibrary_usePhotoButton"
+        const val DATE_PICKER = "photoLibrary_datePicker"
     }
 
     object Camera {
         const val CAPTURE_BUTTON = "camera_captureButton"
-        const val TOGGLE_FLASH = "camera_toggleFlash"        // Android extra
+        const val TOGGLE_FLASH = "camera_toggleFlash"
         const val CANCEL_BUTTON = "camera_cancelButton"      // Android extra (iOS uses the NavigationStack toolbar Cancel)
         const val RETAKE_BUTTON = "camera_retakeButton"
         const val USE_PHOTO_BUTTON = "camera_usePhotoButton"
@@ -121,6 +123,22 @@ object AccessibilityTags {
         const val EMPTY_STATE = "scannedMenus_emptyState"
     }
 
+    object MenuAnalysis {
+        const val BUDGET_HEADER = "menuAnalysis_budgetHeader"
+        const val FITS_BUDGET_FILTER = "menuAnalysis_fitsBudgetFilter"
+        const val LOG_ITEM_BUTTON = "menuAnalysis_logItemButton"
+    }
+
+    object LogFoodSheet {
+        const val RECENT_SECTION = "logFoodSheet_recentSection"
+        const val RECENT_PILL = "logFoodSheet_recentPill"
+        const val SEE_ALL_RECENT = "logFoodSheet_seeAllRecent"
+    }
+
+    object RecentMeals {
+        const val ROW = "recentMeals_row"
+    }
+
     object Ads {
         const val BANNER = "ads_banner"
         const val NATIVE = "ads_native"
@@ -135,5 +153,7 @@ object AccessibilityTags {
         const val DONE_BUTTON = "review_doneButton"      // on success summary
         const val TRY_AGAIN_BUTTON = "review_tryAgainButton"
         const val CANCEL_BUTTON = "review_cancelButton"
+        const val PORTION_PICKER = "review_portionPicker"
+        const val REMOVE_ITEM_BUTTON = "review_removeItemButton"
     }
 }

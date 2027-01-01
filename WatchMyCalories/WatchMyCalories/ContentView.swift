@@ -1,7 +1,9 @@
 import SwiftUI
 import SwiftData
+import AVFoundation
 
 struct ContentView: View {
+    @Environment(\.colorScheme) private var colorScheme
     @State private var selectedTab: Tab = .dashboard
 
     // Log Food sheet + flow state
@@ -9,6 +11,7 @@ struct ContentView: View {
     @State private var showScanFoodFlow = false
     @State private var showPhotoLibraryFlow = false
     @State private var showManualEntryFlow = false
+    @State private var showRecentMealsFlow = false
 
     // Scan Menu sheet + flow state
     @State private var showScanMenuSheet = false
@@ -16,10 +19,17 @@ struct ContentView: View {
     @State private var showMenuPhotoLibraryFlow = false
     @State private var showStoredMenusFlow = false
 
-    // State to trigger scrolling after food is logged
+    // State to trigger scrolling / past-date toast after food is logged
     @State private var scrollToMeal: MealType?
+    @State private var pastDateToastDate: Date? = nil
 
     @ObservedObject private var store = SettingsStore.shared
+
+    /// Always concrete `.light` or `.dark` (never `nil`) so full-screen camera/library
+    /// covers can transition away from `.dark` cleanly even when `appTheme == .system`.
+    private var resolvedColorScheme: ColorScheme {
+        store.appTheme.colorScheme ?? colorScheme
+    }
 
     enum Tab: Hashable {
         case dashboard, logFood, scanMenu, history
@@ -44,7 +54,12 @@ struct ContentView: View {
 
     var body: some View {
         TabView(selection: tabSelection) {
-            DashboardView(onLogFood: { showLogFoodSheet = true }, scrollToMeal: $scrollToMeal)
+            DashboardView(
+                onLogFood: { showLogFoodSheet = true },
+                scrollToMeal: $scrollToMeal,
+                pastDateToastDate: $pastDateToastDate,
+                onViewHistory: { selectedTab = .history }
+            )
                 .background(
                     TabBarInterceptor(
                         onLogFood: { showLogFoodSheet = true },
@@ -107,29 +122,49 @@ struct ContentView: View {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                         showManualEntryFlow = true
                     }
+                },
+                onQuickLogged: { mealType in
+                    showLogFoodSheet = false
+                    selectedTab = .dashboard
+                    scrollToMeal = mealType
+                },
+                onSeeAllRecent: {
+                    showLogFoodSheet = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        showRecentMealsFlow = true
+                    }
                 }
             )
         }
-        .fullScreenCover(isPresented: $showScanFoodFlow) {
-            CameraRootView(onDone: { mealType in
-                showScanFoodFlow = false
+        .sheet(isPresented: $showRecentMealsFlow) {
+            RecentMealsView(onLogged: { mealType in
+                showRecentMealsFlow = false
                 selectedTab = .dashboard
                 scrollToMeal = mealType
             })
         }
+        .fullScreenCover(isPresented: $showScanFoodFlow) {
+            CameraRootView(appColorScheme: resolvedColorScheme, onDone: { mealType, date in
+                showScanFoodFlow = false
+                handleLoggedResult(mealType: mealType, date: date)
+            })
+        }
         .fullScreenCover(isPresented: $showPhotoLibraryFlow) {
-            PhotoLibraryRootView(onDone: { mealType in
+            PhotoLibraryRootView(appColorScheme: resolvedColorScheme, onDone: { mealType, date in
                 showPhotoLibraryFlow = false
-                selectedTab = .dashboard
-                scrollToMeal = mealType
+                handleLoggedResult(mealType: mealType, date: date)
             }, onCancel: {
                 showPhotoLibraryFlow = false
             })
         }
         .sheet(isPresented: $showManualEntryFlow) {
-            ManualEntryRootView(onDone: {
+            ManualEntryRootView(onDone: { date in
                 showManualEntryFlow = false
                 selectedTab = .dashboard
+                // Intentionally do not set scrollToMeal on Today so earlier meal sections stay visible.
+                if !Calendar.current.isDateInToday(date) {
+                    pastDateToastDate = date
+                }
             })
         }
         .sheet(isPresented: $showScanMenuSheet) {
@@ -155,7 +190,7 @@ struct ContentView: View {
             )
         }
         .fullScreenCover(isPresented: $showMenuPhotoLibraryFlow) {
-            MenuPhotoLibraryRootView(onDone: {
+            MenuPhotoLibraryRootView(appColorScheme: resolvedColorScheme, onDone: {
                 showMenuPhotoLibraryFlow = false
                 selectedTab = .dashboard
             }, onCancel: {
@@ -163,7 +198,7 @@ struct ContentView: View {
             })
         }
         .fullScreenCover(isPresented: $showScanMenuCameraFlow) {
-            MenuCameraRootView(onDone: {
+            MenuCameraRootView(appColorScheme: resolvedColorScheme, onDone: {
                 showScanMenuCameraFlow = false
                 selectedTab = .dashboard
             })
@@ -179,22 +214,44 @@ struct ContentView: View {
             }
         }
     }
+
+    private func handleLoggedResult(mealType: MealType?, date: Date) {
+        selectedTab = .dashboard
+        guard let mealType else { return }
+        if Calendar.current.isDateInToday(date) {
+            scrollToMeal = mealType
+        } else {
+            pastDateToastDate = date
+        }
+    }
 }
 
 // MARK: - Camera Root (presented modally now, not as a tab)
 
 struct CameraRootView: View {
-    var onDone: (MealType) -> Void
+    var appColorScheme: ColorScheme = .light
+    var onDone: (MealType?, Date) -> Void
     @StateObject private var cameraManager = CameraManager()
     @State private var capturedImages: [UIImage] = []
     @State private var reviewData: [Data]?
     @State private var capturedDate: Date? = nil
     @State private var selectedMealType: MealType? = nil
+    @State private var cameraAuthStatus: AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .video)
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+
+    private var isCameraDenied: Bool {
+        #if targetEnvironment(simulator)
+        return false
+        #else
+        if case .unauthorized = cameraManager.alert { return true }
+        return cameraAuthStatus == .denied || cameraAuthStatus == .restricted
+        #endif
+    }
 
     var body: some View {
         NavigationStack {
-            CameraView(model: cameraManager) { images, mealType in
+            CameraView(model: cameraManager, appColorScheme: appColorScheme) { images, mealType in
                 self.capturedImages = images
                 self.reviewData = images.compactMap { $0.downscaled(maxDimension: 2048).jpegData(compressionQuality: 0.8) }
                 self.capturedDate = Date()
@@ -211,8 +268,8 @@ struct CameraRootView: View {
                 } }
             )) {
                 if let data = reviewData, let date = capturedDate, let mealType = selectedMealType {
-                    EstimationReviewView(images: data, captureDate: date, mealType: mealType, onDone: {
-                        onDone(mealType)
+                    EstimationReviewView(images: data, captureDate: date, mealType: mealType, onDone: { finalMeal, finalDate in
+                        onDone(finalMeal, finalDate)
                     })
                 }
             }
@@ -220,12 +277,31 @@ struct CameraRootView: View {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Cancel") { dismiss() }
                 }
+                if cameraManager.hasTorch && cameraManager.capturedImages.isEmpty && !isCameraDenied {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            cameraManager.toggleTorch()
+                        } label: {
+                            Image(systemName: cameraManager.isTorchOn ? "bolt.fill" : "bolt.slash.fill")
+                                .foregroundStyle(cameraManager.isTorchOn ? Color.cwAccent : Color.white)
+                        }
+                        .accessibilityLabel(cameraManager.isTorchOn ? "Turn flash off" : "Turn flash on")
+                        .accessibilityIdentifier(AccessibilityID.Camera.toggleFlash)
+                    }
+                }
             }
         }
+        .preferredColorScheme(reviewData == nil && !isCameraDenied ? .dark : appColorScheme)
         .onAppear {
+            cameraAuthStatus = AVCaptureDevice.authorizationStatus(for: .video)
             capturedImages.removeAll()
             reviewData = nil
             cameraManager.reset()
+        }
+        .onChange(of: scenePhase) {
+            if scenePhase == .active {
+                cameraAuthStatus = AVCaptureDevice.authorizationStatus(for: .video)
+            }
         }
     }
 }
@@ -233,7 +309,8 @@ struct CameraRootView: View {
 // MARK: - Photo Library Root (presented modally)
 
 struct PhotoLibraryRootView: View {
-    var onDone: (MealType) -> Void
+    var appColorScheme: ColorScheme = .light
+    var onDone: (MealType?, Date) -> Void
     var onCancel: () -> Void
     @State private var capturedImages: [UIImage] = []
     @State private var reviewData: [Data]?
@@ -242,14 +319,14 @@ struct PhotoLibraryRootView: View {
 
     var body: some View {
         NavigationStack {
-            PhotoLibraryReviewView(onImagesCaptured: { images, mealType in
+            PhotoLibraryReviewView(onImagesCaptured: { images, mealType, date in
                 self.capturedImages = images
                 self.reviewData = images.compactMap { $0.downscaled(maxDimension: 2048).jpegData(compressionQuality: 0.8) }
-                self.capturedDate = Date()
+                self.capturedDate = date
                 self.selectedMealType = mealType
             }, onCancel: {
                 onCancel()
-            })
+            }, appColorScheme: appColorScheme)
             .navigationDestination(isPresented: Binding(
                 get: { reviewData != nil },
                 set: { if !$0 {
@@ -260,8 +337,8 @@ struct PhotoLibraryRootView: View {
                 } }
             )) {
                 if let data = reviewData, let date = capturedDate, let mealType = selectedMealType {
-                    EstimationReviewView(images: data, captureDate: date, mealType: mealType, onDone: {
-                        onDone(mealType)
+                    EstimationReviewView(images: data, captureDate: date, mealType: mealType, onDone: { finalMeal, finalDate in
+                        onDone(finalMeal, finalDate)
                     })
                 }
             }
@@ -271,6 +348,7 @@ struct PhotoLibraryRootView: View {
                 }
             }
         }
+        .preferredColorScheme(reviewData == nil ? .dark : appColorScheme)
     }
 }
 
@@ -278,13 +356,14 @@ struct PhotoLibraryRootView: View {
 
 struct ManualEntryRootView: View {
     @Environment(\.modelContext) private var modelContext
-    var onDone: () -> Void
+    var onDone: (Date) -> Void
 
     var body: some View {
         NavigationStack {
             ManualEntryView(onSave: { entry in
                 modelContext.insert(entry)
-                onDone()
+                try? modelContext.save()
+                onDone(entry.timestamp)
             })
         }
     }

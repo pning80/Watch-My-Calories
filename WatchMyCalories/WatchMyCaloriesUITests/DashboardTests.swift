@@ -361,4 +361,65 @@ final class DashboardTests: WatchMyCaloriesUITestBase {
         XCTAssertTrue(app.textFields.firstMatch.waitForExistence(timeout: 3),
                       "Edit sub-item sheet should show editable text fields")
     }
+
+    // MARK: - v1.6.0 Recent Meals & Log Again Today
+
+    func testLogFoodSheetHidesRecentSectionWhenEmpty() {
+        launchEmpty()
+        app.tabBars.buttons["Log Food"].tap()
+        XCTAssertTrue(app.staticTexts["Log Food"].waitForExistence(timeout: 3))
+
+        let recentSection = app.descendants(matching: .any)["logFoodSheet_recentSection"].firstMatch
+        XCTAssertFalse(recentSection.waitForExistence(timeout: 2),
+                       "Recent section should be hidden when there are no logged meals")
+    }
+
+    func testLogFoodSheetShowsRecentMealsAndQuickLogs() {
+        launchWithSeedData()
+        XCTAssertTrue(app.staticTexts["Breakfast"].waitForExistence(timeout: 5))
+
+        app.tabBars.buttons["Log Food"].tap()
+        let recentSection = app.descendants(matching: .any)["logFoodSheet_recentSection"].firstMatch
+        XCTAssertTrue(recentSection.waitForExistence(timeout: 3),
+                      "Recent section should appear when past meals exist")
+
+        let saladPill = app.buttons.matching(
+            NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "logFoodSheet_recentPill", "Chicken Salad")
+        ).firstMatch
+        XCTAssertTrue(saladPill.waitForExistence(timeout: 3))
+        saladPill.tap()
+
+        // 750 seeded + 450 quick-logged Chicken Salad = 1200 kcal
+        let consumed = app.otherElements["dashboard_consumedCalories"]
+        XCTAssertTrue(consumed.waitForExistence(timeout: 5))
+        XCTAssertTrue(consumed.label.hasPrefix("1200 of"),
+                      "Quick-logging Chicken Salad should bring Today to 1200 kcal; got: \(consumed.label)")
+    }
+
+    func testLogAgainSubItemFromMultiItemMealLogsOwnDishName() {
+        launchWithMultiItemMeal()
+        let mealHeader = app.staticTexts.matching(NSPredicate(format: "label == %@", "Mock Bento Box")).element(boundBy: 0)
+        XCTAssertTrue(mealHeader.waitForExistence(timeout: 5))
+        mealHeader.tap()
+
+        let subItem = app.staticTexts.matching(NSPredicate(format: "label == %@", "Brown Rice")).element(boundBy: 0)
+        XCTAssertTrue(subItem.waitForExistence(timeout: 3))
+        subItem.press(forDuration: 1.2)
+
+        let logAgainButton = app.buttons["Log Again Today"]
+        XCTAssertTrue(logAgainButton.waitForExistence(timeout: 3),
+                      "Sub-item context menu should offer Log Again Today")
+        logAgainButton.tap()
+
+        // 690 seeded + 220 Brown Rice = 910 kcal
+        let consumed = app.otherElements["dashboard_consumedCalories"]
+        XCTAssertTrue(consumed.waitForExistence(timeout: 5))
+        XCTAssertTrue(consumed.label.hasPrefix("910 of"),
+                      "Expected 910 kcal after re-logging Brown Rice; got: \(consumed.label)")
+
+        // Collapse Mock Bento Box; standalone Brown Rice should remain visible on Today
+        mealHeader.tap()
+        XCTAssertTrue(app.staticTexts["Brown Rice"].waitForExistence(timeout: 3),
+                      "Re-logged sub-item should display its own name rather than Mock Bento Box")
+    }
 }

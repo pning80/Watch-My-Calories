@@ -25,6 +25,7 @@ enum AccessibilityID {
         static let calories = "manualEntry_calories"
         static let quantity = "manualEntry_quantity"
         static let mealPicker = "manualEntry_mealPicker"
+        static let datePicker = "manualEntry_datePicker"
         static let saveButton = "manualEntry_saveButton"
         static let cancelButton = "manualEntry_cancelButton"
     }
@@ -50,10 +51,12 @@ enum AccessibilityID {
     enum PhotoLibrary {
         static let chooseAgainButton = "photoLibrary_chooseAgainButton"
         static let usePhotoButton = "photoLibrary_usePhotoButton"
+        static let datePicker = "photoLibrary_datePicker"
     }
 
     enum Camera {
         static let captureButton = "camera_captureButton"
+        static let toggleFlash = "camera_toggleFlash"
         static let retakeButton = "camera_retakeButton"
         static let usePhotoButton = "camera_usePhotoButton"
     }
@@ -99,6 +102,22 @@ enum AccessibilityID {
         static let emptyState = "scannedMenus_emptyState"
     }
 
+    enum MenuAnalysis {
+        static let budgetHeader = "menuAnalysis_budgetHeader"
+        static let fitsBudgetFilter = "menuAnalysis_fitsBudgetFilter"
+        static let logItemButton = "menuAnalysis_logItemButton"
+    }
+
+    enum LogFoodSheet {
+        static let recentSection = "logFoodSheet_recentSection"
+        static let recentPill = "logFoodSheet_recentPill"
+        static let seeAllRecent = "logFoodSheet_seeAllRecent"
+    }
+
+    enum RecentMeals {
+        static let row = "recentMeals_row"
+    }
+
     enum Ads {
         static let banner = "ads_banner"
         static let native = "ads_native"
@@ -113,5 +132,7 @@ enum AccessibilityID {
         static let doneButton = "review_doneButton"
         static let tryAgainButton = "review_tryAgainButton"
         static let cancelButton = "review_cancelButton"
+        static let portionPicker = "review_portionPicker"
+        static let removeItemButton = "review_removeItemButton"
     }
 }

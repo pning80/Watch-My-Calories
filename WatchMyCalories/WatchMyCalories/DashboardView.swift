@@ -6,20 +6,30 @@ struct DashboardView: View {
     @Query(sort: \FoodEntry.timestamp, order: .forward) private var foodEntries: [FoodEntry]
     @Query private var userProfiles: [UserProfile]
     
-    @StateObject private var healthKitManager = HealthKitManager()
+    @EnvironmentObject private var healthKitManager: HealthKitManager
     
     var onLogFood: () -> Void
     @Binding var scrollToMeal: MealType?
+    @Binding var pastDateToastDate: Date?
+    var onViewHistory: () -> Void
 
     @State private var selectedImage: UIImage?
     @State private var entryToEdit: FoodEntry?
     @State private var entryToView: FoodEntry?
     @State private var groupToEdit: FoodEntryGroupEdit?
     @State private var groupToView: FoodEntryGroupEdit?
+    @State private var pastDateToastTask: Task<Void, Never>?
 
-    init(onLogFood: @escaping () -> Void = {}, scrollToMeal: Binding<MealType?> = .constant(nil)) {
+    init(
+        onLogFood: @escaping () -> Void = {},
+        scrollToMeal: Binding<MealType?> = .constant(nil),
+        pastDateToastDate: Binding<Date?> = .constant(nil),
+        onViewHistory: @escaping () -> Void = {}
+    ) {
         self.onLogFood = onLogFood
         self._scrollToMeal = scrollToMeal
+        self._pastDateToastDate = pastDateToastDate
+        self.onViewHistory = onViewHistory
     }
     
     var todayEntries: [FoodEntry] {
@@ -36,10 +46,7 @@ struct DashboardView: View {
     let mealOrder: [MealType] = [.breakfast, .lunch, .dinner, .snack]
     
     var activeProfileTarget: Double {
-        if let profile = userProfiles.first {
-            return profile.targetCalories > 0 ? profile.targetCalories : 2000
-        }
-        return 2000
+        CalorieBudget.activeTarget(from: userProfiles)
     }
     
     var body: some View {
@@ -119,6 +126,10 @@ struct DashboardView: View {
                                                 self.entryToView = entry
                                             }, onViewGroup: { items in
                                                 self.groupToView = FoodEntryGroupEdit(items: items)
+                                            }, onLogAgain: { entry, preserveGroupMetadata in
+                                                logAgainToday(entries: [entry], preserveGroupMetadata: preserveGroupMetadata)
+                                            }, onLogAgainGroup: { items in
+                                                logAgainToday(entries: items, preserveGroupMetadata: true)
                                             })
                                             .id(mealType)
                                         }
@@ -129,14 +140,24 @@ struct DashboardView: View {
                         }
                         .padding(.bottom, 100)
                     }
+                    .safeAreaInset(edge: .bottom) {
+                        if let date = pastDateToastDate {
+                            pastDateToast(for: date)
+                                .padding(.horizontal)
+                                .padding(.bottom, 8)
+                                .transition(.move(edge: .bottom).combined(with: .opacity))
+                        }
+                    }
+                    .animation(.snappy, value: pastDateToastDate)
                     .refreshable {
                         healthKitManager.fetchTodayEnergyBurned()
                     }
-                    .onChange(of: scrollToMeal) { oldVal, newVal in
+                    .onChange(of: scrollToMeal) { _, newVal in
                         if let meal = newVal {
                             withAnimation {
                                 proxy.scrollTo(meal, anchor: .top)
                             }
+                            scrollToMeal = nil
                         }
                     }
                 }
@@ -154,6 +175,26 @@ struct DashboardView: View {
                 healthKitManager.requestAuthorization()
             }
         }
+        .onChange(of: pastDateToastDate) { _, newDate in
+            pastDateToastTask?.cancel()
+            pastDateToastTask = nil
+            guard let newDate else { return }
+            let formatted = formattedPastDate(newDate)
+            AccessibilityNotification.Announcement("Logged to \(formatted)").post()
+            pastDateToastTask = Task {
+                try? await Task.sleep(for: .seconds(4))
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    if pastDateToastDate == newDate {
+                        pastDateToastDate = nil
+                    }
+                }
+            }
+        }
+        .onDisappear {
+            pastDateToastTask?.cancel()
+            pastDateToastTask = nil
+        }
         .sheet(item: $entryToEdit) { entry in
             EditFoodEntryView(entry: entry)
         }
@@ -168,6 +209,61 @@ struct DashboardView: View {
         }
     }
 
+    private func logAgainToday(entries: [FoodEntry], preserveGroupMetadata: Bool) {
+        guard let template = RecentMealsBuilder.template(
+            from: entries,
+            preserveGroupMetadata: preserveGroupMetadata
+        ) else {
+            return
+        }
+        let targetMeal = MealType.from(date: Date())
+        RecentMealsBuilder.duplicate(
+            template: template,
+            into: modelContext,
+            mealType: targetMeal,
+            date: Date()
+        )
+        try? modelContext.save()
+        scrollToMeal = targetMeal
+    }
+
+    private func formattedPastDate(_ date: Date) -> String {
+        if Calendar.current.isDateInYesterday(date) {
+            return "Yesterday"
+        }
+        return date.formatted(.dateTime.month(.abbreviated).day())
+    }
+
+    private func pastDateToast(for date: Date) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "calendar.badge.checkmark")
+                .foregroundStyle(Color.cwPrimary)
+
+            Text("Logged to \(formattedPastDate(date))")
+                .font(.caption)
+                .fontWeight(.medium)
+                .foregroundStyle(Color.cwTextPrimary)
+                .lineLimit(1)
+
+            Spacer(minLength: 8)
+
+            Button("View in History") {
+                pastDateToastTask?.cancel()
+                pastDateToastTask = nil
+                pastDateToastDate = nil
+                onViewHistory()
+            }
+            .font(.caption)
+            .fontWeight(.bold)
+            .foregroundStyle(Color.cwPrimary)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(.regularMaterial)
+        .clipShape(RoundedRectangle(cornerRadius: CWRadius.tile, style: .continuous))
+        .shadow(color: Color.black.opacity(0.12), radius: 8, x: 0, y: 3)
+    }
+
 }
 
 // MARK: - Manual Entry
@@ -179,11 +275,23 @@ struct ManualEntryView: View {
     @State private var name = ""
     @State private var caloriesText = ""
     @State private var quantity = ""
+    @State private var entryDate: Date = Date()
     @State private var mealType: MealType = MealType.from(date: Date())
+    @State private var hasManuallySelectedMealType = false
     @State private var proteinText = ""
     @State private var carbsText = ""
     @State private var fatText = ""
     @State private var showNutrition = false
+
+    private var mealTypeBinding: Binding<MealType> {
+        Binding(
+            get: { mealType },
+            set: { newValue in
+                mealType = newValue
+                hasManuallySelectedMealType = true
+            }
+        )
+    }
 
     private var canSave: Bool {
         let trimmedCalories = caloriesText.trimmingCharacters(in: .whitespaces)
@@ -225,19 +333,29 @@ struct ManualEntryView: View {
                         .cwCard()
                         .padding(.horizontal)
 
-                        // Meal type picker
+                        // Meal type & date picker
                         VStack(alignment: .leading, spacing: 12) {
                             Text("Meal")
                                 .font(.headline)
                                 .foregroundStyle(Color.cwTextPrimary)
 
-                            Picker("Meal", selection: $mealType) {
+                            Picker("Meal", selection: mealTypeBinding) {
                                 ForEach(MealType.allCases, id: \.self) { type in
                                     Text(type.rawValue).tag(type)
                                 }
                             }
                             .pickerStyle(.segmented)
                             .accessibilityIdentifier(AccessibilityID.ManualEntry.mealPicker)
+
+                            DatePicker(
+                                "Date & Time",
+                                selection: $entryDate,
+                                in: ...Date(),
+                                displayedComponents: [.date, .hourAndMinute]
+                            )
+                            .font(.subheadline)
+                            .tint(Color.cwPrimary)
+                            .accessibilityIdentifier(AccessibilityID.ManualEntry.datePicker)
                         }
                         .cwCard()
                         .padding(.horizontal)
@@ -261,6 +379,11 @@ struct ManualEntryView: View {
                         .padding(.horizontal)
                     }
                     .padding(.top)
+                }
+            }
+            .onChange(of: entryDate) { _, newDate in
+                if !hasManuallySelectedMealType {
+                    mealType = MealType.from(date: newDate)
                 }
             }
             .navigationTitle("Log Food")
@@ -290,11 +413,12 @@ struct ManualEntryView: View {
             name: name.trimmingCharacters(in: .whitespaces),
             calories: calories,
             quantity: quantity.trimmingCharacters(in: .whitespaces),
+            timestamp: entryDate,
             protein: protein,
             carbs: carbs,
-            fat: fat
+            fat: fat,
+            mealType: mealType
         )
-        entry.mealType = mealType
         onSave(entry)
     }
 }
