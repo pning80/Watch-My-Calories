@@ -145,17 +145,17 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             DEVELOPMENT_TEAM=""
 
-  # Runs all functional XCUITests (auto-discovered and balanced across 3 parallel shards,
+  # Runs all functional XCUITests (auto-discovered and balanced across 5 parallel shards,
   # excluding ParitySnapshotTests) with software keyboard enabled and sample photo seeded.
   ios-ui-tests:
-    name: iOS UI tests (shard ${{ matrix.shard }}/3)
+    name: iOS UI tests (shard ${{ matrix.shard }}/5)
     needs: [ios-static-hygiene]
     runs-on: macos-15
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@v4
 
@@ -176,7 +176,7 @@ jobs:
           SIM_UDID="$(bash scripts/setup-ios-simulator.sh --seed-photo)"
           echo "udid=$SIM_UDID" >> "$GITHUB_OUTPUT"
 
-      - name: Run WatchMyCaloriesUITests (shard ${{ matrix.shard }}/3)
+      - name: Run WatchMyCaloriesUITests (shard ${{ matrix.shard }}/5)
         run: |
           set -o pipefail
           RESULT_BUNDLE="${{ runner.temp }}/ios-ui-tests-shard-${{ matrix.shard }}.xcresult"
@@ -185,7 +185,7 @@ jobs:
           ONLY_TESTING_ARGS=()
           while IFS= read -r line; do
             [ -n "$line" ] && ONLY_TESTING_ARGS+=("$line")
-          done < <(bash scripts/list-ios-ui-test-shard.sh "${{ matrix.shard }}" 3)
+          done < <(bash scripts/list-ios-ui-test-shard.sh "${{ matrix.shard }}" 5)
 
           echo "Running flags: ${ONLY_TESTING_ARGS[*]}"
 
@@ -205,7 +205,7 @@ jobs:
 
       - name: Publish UI test summary
         if: always()
-        run: bash scripts/summarize-xcresult.sh "iOS UI Tests (Shard ${{ matrix.shard }}/3)" "${{ runner.temp }}/ios-ui-tests-shard-${{ matrix.shard }}.xcresult"
+        run: bash scripts/summarize-xcresult.sh "iOS UI Tests (Shard ${{ matrix.shard }}/5)" "${{ runner.temp }}/ios-ui-tests-shard-${{ matrix.shard }}.xcresult"
 
       - name: Upload .xcresult on failure
         if: failure()

@@ -14,7 +14,17 @@ final class PhotoLibraryFlowTests: WatchMyCaloriesUITestBase {
         // The system picker labels each cell "Photo, <date>".
         let photo = app.images.matching(NSPredicate(format: "label BEGINSWITH 'Photo'")).firstMatch
         XCTAssertTrue(photo.waitForExistence(timeout: 10), "Photo picker should list library photos")
-        photo.tap()
+        if photo.isHittable {
+            photo.tap()
+        } else {
+            // On iOS 26's out-of-process PHPicker, PXGGridLayout-Info cells can report
+            // isHittable == false (hit point {-1, -1}) despite having a valid on-screen frame.
+            let frame = photo.frame
+            XCTAssertFalse(frame.isEmpty, "Photo picker cell should have a non-empty frame")
+            app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: frame.midX, dy: frame.midY))
+                .tap()
+        }
 
         let disclaimerContinue = app.buttons["disclaimer_continueButton"]
         if disclaimerContinue.waitForExistence(timeout: 3) { disclaimerContinue.tap() }

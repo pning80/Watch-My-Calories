@@ -200,16 +200,22 @@ final class SettingsTests: WatchMyCaloriesUITestBase {
         let discardButton = app.buttons["Discard Changes"]
         XCTAssertTrue(discardButton.waitForExistence(timeout: 5))
 
-        // "Keep Editing" has role: .cancel. iOS 26+ presents the dialog as a popover without
-        // the cancel button; its "dismiss popup" region is the platform's cancel action.
+        // "Keep Editing" has role: .cancel. Depending on iOS version and presentation style,
+        // the confirmation dialog appears either as an action sheet with a "Keep Editing"
+        // button (e.g. iOS 18 / iOS 26.2 simulator) or as a popover without the cancel button
+        // whose PopoverDismissRegion is the platform's cancel action (e.g. iOS 27).
         let keepButton = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Keep Editing'")).firstMatch
         let dismissRegion = app.otherElements["PopoverDismissRegion"]
-        if ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 26 {
-            XCTAssertTrue(dismissRegion.waitForExistence(timeout: 3), "Discard dialog popover should be dismissible")
+        if keepButton.exists {
+            keepButton.tap()
+        } else if dismissRegion.exists {
+            dismissRegion.tap()
+        } else if keepButton.waitForExistence(timeout: 3) {
+            keepButton.tap()
+        } else if dismissRegion.waitForExistence(timeout: 3) {
             dismissRegion.tap()
         } else {
-            XCTAssertTrue(keepButton.waitForExistence(timeout: 3), "Discard dialog should offer Keep Editing")
-            keepButton.tap()
+            XCTFail("Discard dialog should offer Keep Editing or a popover dismiss region")
         }
 
         // Should still be on Settings

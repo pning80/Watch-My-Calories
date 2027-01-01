@@ -201,6 +201,16 @@ final class ScanMenuTests: WatchMyCaloriesUITestBase {
         ).firstMatch
     }
 
+    private func dismissStoredMenusToDashboard() {
+        let backButton = app.navigationBars.buttons["Scanned Menus"]
+        if backButton.waitForExistence(timeout: 3) {
+            backButton.tap()
+        }
+        let doneButton = app.navigationBars.buttons["Done"]
+        XCTAssertTrue(doneButton.waitForExistence(timeout: 3))
+        doneButton.tap()
+    }
+
     func testMenuDetailLogDishUpdatesTodayAndPersistsLoggedBadge() {
         launchWithMenuScans()
         openMockItalianMenu()
@@ -219,10 +229,8 @@ final class ScanMenuTests: WatchMyCaloriesUITestBase {
         ).firstMatch
         XCTAssertTrue(loggedPizza.waitForExistence(timeout: 3), "Logged badge should persist after logging")
 
-        // Dismiss Stored Menus and verify Today shows 800 kcal consumed
-        let doneButton = app.navigationBars.buttons["Done"]
-        XCTAssertTrue(doneButton.waitForExistence(timeout: 3))
-        doneButton.tap()
+        // Navigate back to Stored Menus, dismiss sheet, and verify Today shows 800 kcal consumed
+        dismissStoredMenusToDashboard()
 
         let consumed = app.otherElements["dashboard_consumedCalories"]
         XCTAssertTrue(consumed.waitForExistence(timeout: 5))
@@ -241,9 +249,7 @@ final class ScanMenuTests: WatchMyCaloriesUITestBase {
         XCTAssertTrue(undoButton.waitForExistence(timeout: 3), "Undo toast should appear after logging a dish")
         undoButton.tap()
 
-        let doneButton = app.navigationBars.buttons["Done"]
-        XCTAssertTrue(doneButton.waitForExistence(timeout: 3))
-        doneButton.tap()
+        dismissStoredMenusToDashboard()
 
         XCTAssertTrue(app.buttons["dashboard_emptyStateCard"].waitForExistence(timeout: 5),
                       "Undoing the menu log should leave Today empty")
@@ -266,12 +272,14 @@ final class ScanMenuTests: WatchMyCaloriesUITestBase {
         saladLog.tap()
 
         // Toggle Fits budget filter: only Caesar Salad (350 <= 506) should remain visible with its Logged badge intact.
+        // Check the menu card's Log button rather than bare dish text because the underlying Today dashboard
+        // also renders the newly logged Margherita Pizza entry behind the modal sheet.
         let filterChip = app.buttons["menuAnalysis_fitsBudgetFilter"]
         XCTAssertTrue(filterChip.waitForExistence(timeout: 3))
         filterChip.tap()
 
-        XCTAssertFalse(app.staticTexts["Margherita Pizza"].waitForExistence(timeout: 2),
-                       "800 kcal pizza should be hidden when only 506 kcal remain")
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: pizzaLog, handler: nil)
+        waitForExpectations(timeout: 3, handler: nil)
         XCTAssertTrue(app.staticTexts["Caesar Salad"].exists)
         let loggedSalad = app.buttons.matching(
             NSPredicate(format: "identifier == %@ AND label CONTAINS %@ AND label CONTAINS %@",
@@ -285,6 +293,6 @@ final class ScanMenuTests: WatchMyCaloriesUITestBase {
         XCTAssertTrue(showAllButton.waitForExistence(timeout: 3),
                       "Empty-filter state should offer Show All Dishes")
         showAllButton.tap()
-        XCTAssertTrue(app.staticTexts["Margherita Pizza"].waitForExistence(timeout: 3))
+        XCTAssertTrue(logButton(for: "Margherita Pizza").waitForExistence(timeout: 3))
     }
 }
