@@ -161,7 +161,7 @@ struct HistoryView: View {
         AccessibilityNotification.Announcement("Logged \(template.title) to Today").post()
 
         relogToastTask = Task {
-            try? await Task.sleep(for: .seconds(3))
+            try? await Task.sleep(for: .seconds(4))
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 if relogToast?.id == newToast.id {
