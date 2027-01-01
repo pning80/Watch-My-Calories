@@ -6,11 +6,13 @@ struct MenuCameraView: View {
     @ObservedObject var model: CameraManager
     @Environment(\.scenePhase) private var scenePhase
 
+    var appColorScheme: ColorScheme = .light
     var onImageCaptured: (Data) -> Void
 
     @State private var photoToReview: UIImage?
     @State private var cameraAuthStatus: AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .video)
     @State private var showEstimateDisclaimer = false
+    @State private var baseZoomFactor: CGFloat = 1.0
     @ObservedObject private var store = SettingsStore.shared
     @ScaledMetric(relativeTo: .largeTitle) private var glyph64: CGFloat = 64
 
@@ -18,6 +20,7 @@ struct MenuCameraView: View {
         #if targetEnvironment(simulator)
         return false
         #else
+        if case .unauthorized = model.alert { return true }
         return cameraAuthStatus == .denied || cameraAuthStatus == .restricted
         #endif
     }
@@ -47,6 +50,7 @@ struct MenuCameraView: View {
                         Button(action: {
                             withAnimation {
                                 photoToReview = nil
+                                baseZoomFactor = 1.0
                                 model.reset()
                             }
                         }) {
@@ -78,9 +82,18 @@ struct MenuCameraView: View {
                     .padding(.bottom, 50)
                 }
             } else {
-                // Camera preview
+                // Camera preview with pinch-to-zoom
                 CameraPreview(session: model.session)
                     .ignoresSafeArea()
+                    .gesture(
+                        MagnifyGesture()
+                            .onChanged { value in
+                                model.setZoom(factor: baseZoomFactor * value.magnification)
+                            }
+                            .onEnded { _ in
+                                baseZoomFactor = model.zoomFactor
+                            }
+                    )
 
                 VStack {
                     LinearGradient(colors: [.black.opacity(0.6), .clear], startPoint: .top, endPoint: .bottom)
@@ -95,6 +108,25 @@ struct MenuCameraView: View {
 
                 VStack {
                     Spacer()
+
+                    if model.zoomFactor > 1.05 {
+                        Button {
+                            withAnimation(.snappy) {
+                                baseZoomFactor = 1.0
+                                model.setZoom(factor: 1.0)
+                            }
+                        } label: {
+                            Text(String(format: "%.1f×", model.zoomFactor))
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(Capsule().fill(Color.black.opacity(0.55)))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Zoom \(String(format: "%.1f", model.zoomFactor))x, tap to reset")
+                        .padding(.bottom, 12)
+                    }
 
                     Button(action: {
                         let generator = UIImpactFeedbackGenerator(style: .heavy)
@@ -119,6 +151,7 @@ struct MenuCameraView: View {
             }
         }
         .onAppear {
+            baseZoomFactor = 1.0
             model.start()
             LocationManager.shared.requestPermission()
         }
@@ -140,10 +173,13 @@ struct MenuCameraView: View {
                 }
                 showEstimateDisclaimer = false
             }
+            .preferredColorScheme(appColorScheme)
         }
         .onChange(of: scenePhase) {
             if scenePhase == .active {
                 cameraAuthStatus = AVCaptureDevice.authorizationStatus(for: .video)
+            } else {
+                model.setTorch(enabled: false)
             }
         }
         .alert(isPresented: Binding<Bool>(
@@ -189,6 +225,8 @@ struct MenuCameraView: View {
 
             Spacer()
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.cwBackground.ignoresSafeArea())
     }
 }
 
@@ -206,17 +244,29 @@ fileprivate extension UIImage {
 // MARK: - Root View for Scan Menu Tab
 
 struct MenuCameraRootView: View {
+    var appColorScheme: ColorScheme = .light
     var onDone: () -> Void
     @StateObject private var cameraManager = CameraManager()
     @State private var menuReviewData: Data?
+    @State private var cameraAuthStatus: AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .video)
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+
+    private var isCameraDenied: Bool {
+        #if targetEnvironment(simulator)
+        return false
+        #else
+        if case .unauthorized = cameraManager.alert { return true }
+        return cameraAuthStatus == .denied || cameraAuthStatus == .restricted
+        #endif
+    }
 
     var body: some View {
         #if targetEnvironment(simulator)
         let _ = cameraManager.simulatorPhotos = ["MenuPhoto1", "MenuPhoto2"]
         #endif
         NavigationStack {
-            MenuCameraView(model: cameraManager) { imageData in
+            MenuCameraView(model: cameraManager, appColorScheme: appColorScheme) { imageData in
                 menuReviewData = imageData
             }
             .navigationDestination(isPresented: Binding(
@@ -241,10 +291,29 @@ struct MenuCameraRootView: View {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Cancel") { dismiss() }
                 }
+                if cameraManager.hasTorch && cameraManager.capturedImages.isEmpty && !isCameraDenied {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            cameraManager.toggleTorch()
+                        } label: {
+                            Image(systemName: cameraManager.isTorchOn ? "bolt.fill" : "bolt.slash.fill")
+                                .foregroundStyle(cameraManager.isTorchOn ? Color.cwAccent : Color.white)
+                        }
+                        .accessibilityLabel(cameraManager.isTorchOn ? "Turn flash off" : "Turn flash on")
+                        .accessibilityIdentifier(AccessibilityID.Camera.toggleFlash)
+                    }
+                }
             }
         }
+        .preferredColorScheme(menuReviewData == nil && !isCameraDenied ? .dark : appColorScheme)
         .onAppear {
+            cameraAuthStatus = AVCaptureDevice.authorizationStatus(for: .video)
             cameraManager.reset()
+        }
+        .onChange(of: scenePhase) {
+            if scenePhase == .active {
+                cameraAuthStatus = AVCaptureDevice.authorizationStatus(for: .video)
+            }
         }
     }
 }
@@ -252,6 +321,7 @@ struct MenuCameraRootView: View {
 // MARK: - Menu Photo Library Root
 
 struct MenuPhotoLibraryRootView: View {
+    var appColorScheme: ColorScheme = .light
     var onDone: () -> Void
     var onCancel: () -> Void
     @State private var menuReviewData: Data?
@@ -283,6 +353,7 @@ struct MenuPhotoLibraryRootView: View {
                 }
             }
         }
+        .preferredColorScheme(menuReviewData == nil ? .dark : appColorScheme)
     }
 }
 

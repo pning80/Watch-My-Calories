@@ -134,34 +134,23 @@ struct MenuAnalysisView: View {
 
     private func successView(items: [MenuItemResult]) -> some View {
         VStack(spacing: 0) {
-            ScrollView {
-                VStack(spacing: 16) {
-                    // Header
-                    HStack(spacing: 8) {
-                        Image(systemName: "fork.knife")
-                            .font(.title2)
-                            .foregroundStyle(Color.cwPrimary)
-                        Text("Menu Analysis")
-                            .font(.system(.title2, design: .serif, weight: .bold))
-                            .foregroundStyle(Color.cwPrimary)
-                    }
-                    .padding(.top, 20)
+            MenuLoggableScrollView(items: items) {
+                // Header
+                HStack(spacing: 8) {
+                    Image(systemName: "fork.knife")
+                        .font(.title2)
+                        .foregroundStyle(Color.cwPrimary)
+                    Text("Menu Analysis")
+                        .font(.system(.title2, design: .serif, weight: .bold))
+                        .foregroundStyle(Color.cwPrimary)
+                }
+                .padding(.top, 20)
 
-                    // Restaurant name
-                    if let name = result?.restaurantName {
-                        Text("Looks like \(name)")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    // Items
-                    LazyVStack(spacing: 12) {
-                        ForEach(items) { item in
-                            menuItemCard(item)
-                        }
-                    }
-                    .padding(.horizontal)
-                    .padding(.bottom, 16)
+                // Restaurant name
+                if let name = result?.restaurantName {
+                    Text("Looks like \(name)")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                 }
             }
 
@@ -194,46 +183,6 @@ struct MenuAnalysisView: View {
             .background(Color.cwBackground)
         }
         .background(Color.cwBackground)
-    }
-
-    private func menuItemCard(_ item: MenuItemResult) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(item.name)
-                    .font(.headline)
-                Spacer()
-                Text("~\(Int(item.calories)) cal")
-                    .font(.subheadline)
-                    .fontWeight(.semibold)
-                    .foregroundStyle(Color.cwPrimary)
-            }
-
-            if let desc = item.description, !desc.isEmpty {
-                Text(desc)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            HStack(spacing: 16) {
-                if let p = item.protein { macroLabel("Protein", value: p) }
-                if let c = item.carbs { macroLabel("Carbs", value: c) }
-                if let f = item.fat { macroLabel("Fat", value: f) }
-            }
-            .padding(.top, 4)
-        }
-        .padding()
-        .cwSurface(role: .card)
-    }
-
-    private func macroLabel(_ label: String, value: Double) -> some View {
-        VStack(spacing: 2) {
-            Text("\(Int(value))g")
-                .font(.caption)
-                .fontWeight(.semibold)
-            Text(label)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-        }
     }
 
     // MARK: - Not a Menu

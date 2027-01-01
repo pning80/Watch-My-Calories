@@ -5,13 +5,14 @@ import Charts
 struct HistoryView: View {
     var onLogFood: () -> Void
 
+    @Environment(\.modelContext) private var modelContext
+
     // Changed order to .forward so items inside the day card are chronological
     @Query(sort: \FoodEntry.timestamp, order: .forward) private var foodEntries: [FoodEntry]
     @Query private var userProfiles: [UserProfile]
 
     private var target: Double {
-        let t = userProfiles.first?.targetCalories ?? 0
-        return t > 0 ? t : 2000
+        CalorieBudget.activeTarget(from: userProfiles)
     }
 
     @State private var selectedImage: UIImage?
@@ -19,6 +20,19 @@ struct HistoryView: View {
     @State private var entryToView: FoodEntry?
     @State private var groupToEdit: FoodEntryGroupEdit?
     @State private var groupToView: FoodEntryGroupEdit?
+    @State private var relogToast: RelogToastState?
+    @State private var relogToastTask: Task<Void, Never>?
+    @State private var relogFeedbackTrigger: Int = 0
+
+    private struct RelogToastState: Equatable {
+        let id = UUID()
+        let title: String
+        let insertedEntries: [FoodEntry]
+
+        static func == (lhs: RelogToastState, rhs: RelogToastState) -> Bool {
+            lhs.id == rhs.id
+        }
+    }
     
     var groupedEntries: [Date: [FoodEntry]] {
         let calendar = Calendar.current
@@ -77,14 +91,32 @@ struct HistoryView: View {
                                     self.entryToView = entry
                                 }, onViewGroup: { items in
                                     self.groupToView = FoodEntryGroupEdit(items: items)
+                                }, onLogAgain: { entry, preserveGroupMetadata in
+                                    logAgainToday(entries: [entry], preserveGroupMetadata: preserveGroupMetadata)
+                                }, onLogAgainGroup: { items in
+                                    logAgainToday(entries: items, preserveGroupMetadata: true)
                                 })
                             }
                         }
                     }
                     .padding(.bottom, 100)
                 }
+                .safeAreaInset(edge: .bottom) {
+                    if let toast = relogToast {
+                        relogToastView(toast)
+                            .padding(.horizontal)
+                            .padding(.bottom, 8)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+                }
+                .animation(.snappy, value: relogToast)
             }
             .toolbar(.hidden, for: .navigationBar)
+        }
+        .sensoryFeedback(.success, trigger: relogFeedbackTrigger)
+        .onDisappear {
+            relogToastTask?.cancel()
+            relogToastTask = nil
         }
         .fullScreenCover(item: Binding<ImageWrapper?>(
             get: { selectedImage.map { ImageWrapper(image: $0) } },
@@ -105,6 +137,89 @@ struct HistoryView: View {
             ViewMealGroupView(entries: group.items)
         }
     }
+
+    private func logAgainToday(entries: [FoodEntry], preserveGroupMetadata: Bool) {
+        guard let template = RecentMealsBuilder.template(
+            from: entries,
+            preserveGroupMetadata: preserveGroupMetadata
+        ) else {
+            return
+        }
+        let inserted = RecentMealsBuilder.duplicate(
+            template: template,
+            into: modelContext,
+            mealType: MealType.from(date: Date()),
+            date: Date()
+        )
+        guard !inserted.isEmpty else { return }
+        try? modelContext.save()
+
+        relogFeedbackTrigger += 1
+        let newToast = RelogToastState(title: template.title, insertedEntries: inserted)
+        relogToastTask?.cancel()
+        relogToast = newToast
+        AccessibilityNotification.Announcement("Logged \(template.title) to Today").post()
+
+        relogToastTask = Task {
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                if relogToast?.id == newToast.id {
+                    relogToast = nil
+                }
+            }
+        }
+    }
+
+    private func undoLastRelog() {
+        relogToastTask?.cancel()
+        relogToastTask = nil
+        guard let toast = relogToast else { return }
+
+        let deletingIDs = Set(toast.insertedEntries.map(\.id))
+        let uniqueImageIDs = Set(toast.insertedEntries.compactMap(\.imageID))
+        for imageID in uniqueImageIDs {
+            ImageStorage.shared.deleteIfUnreferenced(
+                imageID: imageID,
+                excluding: deletingIDs,
+                in: modelContext
+            )
+        }
+        for entry in toast.insertedEntries {
+            modelContext.delete(entry)
+        }
+        try? modelContext.save()
+
+        relogToast = nil
+        AccessibilityNotification.Announcement("Undid logging \(toast.title)").post()
+    }
+
+    private func relogToastView(_ toast: RelogToastState) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(Color.cwPrimary)
+
+            Text("Logged \(toast.title) to Today")
+                .font(.caption)
+                .fontWeight(.medium)
+                .foregroundStyle(Color.cwTextPrimary)
+                .lineLimit(2)
+
+            Spacer(minLength: 8)
+
+            Button("Undo") {
+                undoLastRelog()
+            }
+            .font(.caption)
+            .fontWeight(.bold)
+            .foregroundStyle(Color.cwPrimary)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(.regularMaterial)
+        .clipShape(RoundedRectangle(cornerRadius: CWRadius.tile, style: .continuous))
+        .shadow(color: Color.black.opacity(0.12), radius: 8, x: 0, y: 3)
+    }
 }
 
 // HistoryDayCard remains unchanged (it just displays the entries array it is given)
@@ -117,6 +232,8 @@ struct HistoryDayCard: View {
     var onEditGroup: (([FoodEntry]) -> Void)? = nil
     var onView: ((FoodEntry) -> Void)? = nil
     var onViewGroup: (([FoodEntry]) -> Void)? = nil
+    var onLogAgain: ((FoodEntry, Bool) -> Void)? = nil
+    var onLogAgainGroup: (([FoodEntry]) -> Void)? = nil
 
     @Environment(\.modelContext) private var modelContext
     
@@ -238,13 +355,16 @@ struct HistoryDayCard: View {
                                     onEditGroup: onEditGroup,
                                     onView: onView,
                                     onViewGroup: onViewGroup,
+                                    onLogAgain: onLogAgain,
+                                    onLogAgainGroup: onLogAgainGroup,
                                     onDelete: { item in
                                         withAnimation {
                                             if let imageID = item.imageID {
-                                                let otherEntries = entries.filter { $0.imageID == imageID && $0.id != item.id }
-                                                if otherEntries.isEmpty {
-                                                    ImageStorage.shared.delete(id: imageID)
-                                                }
+                                                ImageStorage.shared.deleteIfUnreferenced(
+                                                    imageID: imageID,
+                                                    excluding: [item.id],
+                                                    in: modelContext
+                                                )
                                             }
                                             modelContext.delete(item)
                                         }
@@ -252,13 +372,15 @@ struct HistoryDayCard: View {
                                     onDeleteGroup: { items in
                                         withAnimation {
                                             let deletingIDs = Set(items.map { $0.id })
+                                            let uniqueImageIDs = Set(items.compactMap(\.imageID))
+                                            for imageID in uniqueImageIDs {
+                                                ImageStorage.shared.deleteIfUnreferenced(
+                                                    imageID: imageID,
+                                                    excluding: deletingIDs,
+                                                    in: modelContext
+                                                )
+                                            }
                                             for item in items {
-                                                if let imageID = item.imageID {
-                                                    let otherEntries = entries.filter { $0.imageID == imageID && !deletingIDs.contains($0.id) }
-                                                    if otherEntries.isEmpty {
-                                                        ImageStorage.shared.delete(id: imageID)
-                                                    }
-                                                }
                                                 modelContext.delete(item)
                                             }
                                         }

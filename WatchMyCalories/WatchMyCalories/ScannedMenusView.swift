@@ -119,61 +119,63 @@ struct ScannedMenusView: View {
 
 struct MenuScanDetailView: View {
     let scan: MenuScan
+    private let decodedItems: [MenuItemResult]
+
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
     @State private var showDeleteConfirmation = false
     @State private var showFullScreenImage = false
+    @State private var menuImage: UIImage?
+
+    init(scan: MenuScan) {
+        self.scan = scan
+        self.decodedItems = scan.items
+    }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 16) {
-                // Header
-                HStack(spacing: 8) {
-                    Image(systemName: "fork.knife")
-                        .font(.title2)
-                        .foregroundStyle(Color.cwPrimary)
-                    Text("Menu Analysis")
-                        .font(.system(.title2, design: .serif, weight: .bold))
-                        .foregroundStyle(Color.cwPrimary)
-                }
-                .padding(.top, 20)
+        MenuLoggableScrollView(items: decodedItems) {
+            // Header
+            HStack(spacing: 8) {
+                Image(systemName: "fork.knife")
+                    .font(.title2)
+                    .foregroundStyle(Color.cwPrimary)
+                Text("Menu Analysis")
+                    .font(.system(.title2, design: .serif, weight: .bold))
+                    .foregroundStyle(Color.cwPrimary)
+            }
+            .padding(.top, 20)
 
-                if let name = scan.restaurantName {
-                    Text(name)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
+            if let name = scan.restaurantName {
+                Text(name)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
 
-                Text(scan.timestamp, format: .dateTime.month().day().year().hour().minute())
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
+            Text(scan.timestamp, format: .dateTime.month().day().year().hour().minute())
+                .font(.caption)
+                .foregroundStyle(.tertiary)
 
-                // Photo
-                if let imageID = scan.imageID, let image = ImageStorage.shared.load(id: imageID) {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxHeight: 200)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .padding(.horizontal)
-                        .onTapGesture { showFullScreenImage = true }
-                        .fullScreenCover(isPresented: $showFullScreenImage) {
-                            FullScreenImageView(image: image)
-                        }
-                }
-
-                // Items
-                LazyVStack(spacing: 12) {
-                    ForEach(scan.items) { item in
-                        itemCard(item)
+            // Photo (cached once on appear to avoid main-thread disk I/O during live logging updates)
+            if let image = menuImage {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxHeight: 200)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .padding(.horizontal)
+                    .onTapGesture { showFullScreenImage = true }
+                    .fullScreenCover(isPresented: $showFullScreenImage) {
+                        FullScreenImageView(image: image)
                     }
-                }
-                .padding(.horizontal)
-                .padding(.bottom, 30)
             }
         }
         .background(Color.cwBackground)
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            if menuImage == nil, let imageID = scan.imageID {
+                menuImage = ImageStorage.shared.load(id: imageID)
+            }
+        }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button(role: .destructive) {
@@ -192,46 +194,6 @@ struct MenuScanDetailView: View {
                 modelContext.delete(scan)
                 dismiss()
             }
-        }
-    }
-
-    private func itemCard(_ item: MenuItemResult) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(item.name)
-                    .font(.headline)
-                Spacer()
-                Text("~\(Int(item.calories)) cal")
-                    .font(.subheadline)
-                    .fontWeight(.semibold)
-                    .foregroundStyle(Color.cwPrimary)
-            }
-
-            if let desc = item.description, !desc.isEmpty {
-                Text(desc)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            HStack(spacing: 16) {
-                if let p = item.protein { macroLabel("Protein", value: p) }
-                if let c = item.carbs { macroLabel("Carbs", value: c) }
-                if let f = item.fat { macroLabel("Fat", value: f) }
-            }
-            .padding(.top, 4)
-        }
-        .padding()
-        .cwSurface(role: .card)
-    }
-
-    private func macroLabel(_ label: String, value: Double) -> some View {
-        VStack(spacing: 2) {
-            Text("\(Int(value))g")
-                .font(.caption)
-                .fontWeight(.semibold)
-            Text(label)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
         }
     }
 }

@@ -88,6 +88,7 @@ struct WatchMyCaloriesApp: App {
     }
 
     @ObservedObject private var store = SettingsStore.shared
+    @StateObject private var healthKitManager = HealthKitManager()
 
     var body: some Scene {
         WindowGroup {
@@ -100,6 +101,7 @@ struct WatchMyCaloriesApp: App {
                     }
                 }
                 .environmentObject(AppEnvironment.shared)
+                .environmentObject(healthKitManager)
                 .modelContainer(container)
                 .task(id: store.hasCompletedOnboarding) {
                     guard !Self.isUITesting else { return }

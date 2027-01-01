@@ -398,4 +398,71 @@ final class HistoryTests: WatchMyCaloriesUITestBase {
         assertLabel("Avg / day", equals: "Avg / day, 450 kcal")
         assertLabel("Day streak", equals: "Day streak, 1")
     }
+
+    // MARK: - v1.6.0 Log Again Today from History
+
+    func testLogAgainTodayFromHistoryClonesToTodayAndPreservesPastDay() {
+        launchWithHistoryData()
+        app.tabBars.buttons["History"].tap()
+        XCTAssertTrue(app.staticTexts["history_title"].waitForExistence(timeout: 5))
+
+        // Scroll to 2-days-ago card (400 kcal Turkey Sandwich)
+        app.swipeUp()
+        let pastCard = app.staticTexts["400"]
+        if !pastCard.waitForExistence(timeout: 2) {
+            app.swipeUp()
+        }
+        XCTAssertTrue(pastCard.waitForExistence(timeout: 3))
+        pastCard.tap()
+
+        let sandwich = app.staticTexts["Turkey Sandwich"]
+        XCTAssertTrue(sandwich.waitForExistence(timeout: 3))
+        sandwich.press(forDuration: 1.5)
+
+        let logAgain = app.buttons["Log Again Today"]
+        XCTAssertTrue(logAgain.waitForExistence(timeout: 3), "History context menu should offer Log Again Today")
+        logAgain.tap()
+
+        // Confirmation toast with Undo should appear
+        XCTAssertTrue(app.buttons["Undo"].waitForExistence(timeout: 3), "History should show Undo toast")
+
+        // Today should now have 750 + 400 = 1150 kcal
+        app.tabBars.buttons["Today"].tap()
+        let consumed = app.otherElements["dashboard_consumedCalories"]
+        XCTAssertTrue(consumed.waitForExistence(timeout: 5))
+        XCTAssertTrue(consumed.label.hasPrefix("1150 of"),
+                      "Expected 1150 kcal on Today after re-logging Turkey Sandwich; got: \(consumed.label)")
+    }
+
+    func testLogAgainTodayFromHistoryUndoRevertsClone() {
+        launchWithHistoryData()
+        app.tabBars.buttons["History"].tap()
+        XCTAssertTrue(app.staticTexts["history_title"].waitForExistence(timeout: 5))
+
+        app.swipeUp()
+        let pastCard = app.staticTexts["400"]
+        if !pastCard.waitForExistence(timeout: 2) {
+            app.swipeUp()
+        }
+        XCTAssertTrue(pastCard.waitForExistence(timeout: 3))
+        pastCard.tap()
+
+        let sandwich = app.staticTexts["Turkey Sandwich"]
+        XCTAssertTrue(sandwich.waitForExistence(timeout: 3))
+        sandwich.press(forDuration: 1.5)
+
+        let logAgain = app.buttons["Log Again Today"]
+        XCTAssertTrue(logAgain.waitForExistence(timeout: 3))
+        logAgain.tap()
+
+        let undo = app.buttons["Undo"]
+        XCTAssertTrue(undo.waitForExistence(timeout: 3))
+        undo.tap()
+
+        app.tabBars.buttons["Today"].tap()
+        let consumed = app.otherElements["dashboard_consumedCalories"]
+        XCTAssertTrue(consumed.waitForExistence(timeout: 5))
+        XCTAssertTrue(consumed.label.hasPrefix("750 of"),
+                      "Undoing History re-log should keep Today at 750 kcal; got: \(consumed.label)")
+    }
 }

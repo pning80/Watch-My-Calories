@@ -9,7 +9,7 @@ struct EstimationReviewView: View {
     let images: [Data]
     let captureDate: Date
     let mealType: MealType
-    var onDone: () -> Void = {}
+    var onDone: (MealType?, Date) -> Void = { _, _ in }
 
     @ObservedObject private var store = SettingsStore.shared
 
@@ -18,8 +18,28 @@ struct EstimationReviewView: View {
     @State private var showDetails: Bool = false
     @State private var showConsentSheet: Bool = false
 
-    // Auto-save state
+    // Auto-save & live interactive editing state
     @State private var isSaved: Bool = false
+    @State private var savedEntries: [FoodEntry] = []
+    @State private var savedImageID: UUID? = nil
+    @State private var baseItems: [UUID: EstimationItem] = [:]
+    @State private var portionPreset: PortionPreset = .standard
+    @State private var entryToEdit: FoodEntry? = nil
+    @State private var lastRemovedItem: RemovedScanItem? = nil
+
+    private struct RemovedScanItem: Equatable {
+        let id = UUID()
+        let baseItem: EstimationItem
+        let originalIndex: Int
+        let name: String
+        let mealName: String?
+        let mealType: MealType
+        let timestamp: Date
+
+        static func == (lhs: RemovedScanItem, rhs: RemovedScanItem) -> Bool {
+            lhs.id == rhs.id
+        }
+    }
 
     // Ad + deferred results state
     @StateObject private var adLoader = NativeAdLoader()
@@ -35,6 +55,22 @@ struct EstimationReviewView: View {
 
     private var isRateLimited: Bool {
         pendingError?.starts(with: "Too many requests") ?? false
+    }
+
+    private var liveTotalCalories: Double {
+        savedEntries.reduce(0) { $0 + $1.calories }
+    }
+
+    private var liveTotalProtein: Double {
+        savedEntries.compactMap(\.protein).reduce(0, +)
+    }
+
+    private var liveTotalCarbs: Double {
+        savedEntries.compactMap(\.carbs).reduce(0, +)
+    }
+
+    private var liveTotalFat: Double {
+        savedEntries.compactMap(\.fat).reduce(0, +)
     }
 
     var body: some View {
@@ -202,7 +238,7 @@ struct EstimationReviewView: View {
                                 .accessibilityIdentifier(AccessibilityID.EstimationReview.tryAgainButton)
 
                             Button("Cancel") {
-                                onDone()
+                                onDone(nil, captureDate)
                                 dismiss()
                             }
                                 .foregroundStyle(Color.cwTextSecondary)
@@ -216,90 +252,122 @@ struct EstimationReviewView: View {
                 } else {
                     VStack(spacing: 0) {
                         ScrollView {
-                            VStack(spacing: 24) {
-                                Image(systemName: "checkmark.circle.fill")
+                            VStack(spacing: 20) {
+                                Image(systemName: savedEntries.isEmpty ? "trash.circle.fill" : "checkmark.circle.fill")
                                     .font(.system(size: glyph64))
-                                    .foregroundStyle(Color.cwPrimary)
+                                    .foregroundStyle(savedEntries.isEmpty ? Color.cwTextSecondary : Color.cwPrimary)
                                     .transition(.scale.combined(with: .opacity))
                                     .accessibilityHidden(true)
 
-                                Text("Logged Successfully!")
+                                Text(savedEntries.isEmpty ? "All Items Removed" : "Logged Successfully!")
                                     .font(.title2)
                                     .fontWeight(.bold)
                                     .foregroundStyle(Color.cwTextPrimary)
 
-                                VStack(spacing: 16) {
-                                    ForEach(result.items.indices, id: \.self) { idx in
-                                        let item = result.items[idx]
-                                        VStack(alignment: .leading, spacing: 6) {
-                                            HStack {
-                                                Text(item.name)
-                                                    .font(.headline)
-                                                    .foregroundStyle(Color.cwTextPrimary)
-                                                Spacer()
-                                                Text("\(Int(item.calories)) kcal")
-                                                    .fontWeight(.bold)
-                                                    .foregroundStyle(Color.cwPrimary)
-                                            }
-                                            CompactMacroRow(
-                                                protein: item.protein,
-                                                carbs: item.carbs,
-                                                fat: item.fat
-                                            )
+                                if savedEntries.isEmpty {
+                                    Text("Tap Undo below to restore the last item, or Done to finish.")
+                                        .font(.subheadline)
+                                        .foregroundStyle(Color.cwTextSecondary)
+                                        .multilineTextAlignment(.center)
+                                        .padding(.horizontal)
+                                } else {
+                                    // Portion multiplier bar
+                                    portionBar
+                                        .padding(.horizontal)
+
+                                    VStack(spacing: 12) {
+                                        ForEach(savedEntries) { entry in
+                                            interactiveItemCard(entry)
                                         }
+
+                                        // Live total summary card
+                                        VStack(spacing: 10) {
+                                            Text("Total Added")
+                                                .font(.headline)
+                                                .foregroundStyle(Color.cwTextPrimary)
+
+                                            Text("\(Int(liveTotalCalories)) kcal")
+                                                .font(.title2)
+                                                .fontWeight(.bold)
+                                                .foregroundStyle(Color.cwAccent)
+                                                .contentTransition(.numericText())
+
+                                            if liveTotalProtein > 0 || liveTotalCarbs > 0 || liveTotalFat > 0 {
+                                                let proteinCals = liveTotalProtein * 4
+                                                let carbsCals = liveTotalCarbs * 4
+                                                let fatCals = liveTotalFat * 9
+                                                let totalMacroCals = proteinCals + carbsCals + fatCals
+
+                                                Divider()
+
+                                                HStack(spacing: 0) {
+                                                    macroLabel("Protein", grams: liveTotalProtein, cals: proteinCals, totalCals: totalMacroCals, color: .cwMacroProtein)
+                                                    Spacer()
+                                                    macroLabel("Carbs", grams: liveTotalCarbs, cals: carbsCals, totalCals: totalMacroCals, color: .cwMacroCarbs)
+                                                    Spacer()
+                                                    macroLabel("Fat", grams: liveTotalFat, cals: fatCals, totalCals: totalMacroCals, color: .cwMacroFat)
+                                                }
+
+                                                MacroProportionalBar(
+                                                    proteinCals: proteinCals,
+                                                    carbsCals: carbsCals,
+                                                    fatCals: fatCals,
+                                                    height: 10
+                                                )
+                                                .padding(.top, 4)
+                                            }
+                                        }
+                                        .frame(maxWidth: .infinity)
                                         .padding()
-                                        .cwSurface(role: .row)
+                                        .background(Color.cwSecondary)
+                                        .clipShape(RoundedRectangle(cornerRadius: 16))
                                     }
-
-                                    VStack(spacing: 10) {
-                                        Text("Total Added")
-                                            .font(.headline)
-                                            .foregroundStyle(Color.cwTextPrimary)
-
-                                        Text("\(Int(result.totalCalories)) kcal")
-                                            .font(.title2)
-                                            .fontWeight(.bold)
-                                            .foregroundStyle(Color.cwAccent)
-
-                                        if result.totalProtein > 0 || result.totalCarbs > 0 || result.totalFat > 0 {
-                                            let proteinCals = result.totalProtein * 4
-                                            let carbsCals = result.totalCarbs * 4
-                                            let fatCals = result.totalFat * 9
-                                            let totalMacroCals = proteinCals + carbsCals + fatCals
-
-                                            Divider()
-
-                                            HStack(spacing: 0) {
-                                                macroLabel("Protein", grams: result.totalProtein, cals: proteinCals, totalCals: totalMacroCals, color: .cwPrimary)
-                                                Spacer()
-                                                macroLabel("Carbs", grams: result.totalCarbs, cals: carbsCals, totalCals: totalMacroCals, color: .cwAccent)
-                                                Spacer()
-                                                macroLabel("Fat", grams: result.totalFat, cals: fatCals, totalCals: totalMacroCals, color: .secondary)
-                                            }
-
-                                            MacroProportionalBar(
-                                                proteinCals: proteinCals,
-                                                carbsCals: carbsCals,
-                                                fatCals: fatCals,
-                                                height: 10
-                                            )
-                                            .padding(.top, 4)
-                                        }
-                                    }
-                                    .frame(maxWidth: .infinity)
-                                    .padding()
-                                    .background(Color.cwSecondary)
-                                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                                    .padding(.horizontal)
                                 }
-                                .padding(.horizontal)
                             }
                             .padding()
+                        }
+
+                        if let removed = lastRemovedItem {
+                            HStack(spacing: 12) {
+                                Image(systemName: "arrow.uturn.backward.circle.fill")
+                                    .foregroundStyle(Color.cwPrimary)
+
+                                Text("Removed \(removed.name)")
+                                    .font(.caption)
+                                    .fontWeight(.medium)
+                                    .foregroundStyle(Color.cwTextPrimary)
+                                    .lineLimit(1)
+
+                                Spacer(minLength: 8)
+
+                                Button("Undo") {
+                                    withAnimation(.snappy) {
+                                        undoRemove()
+                                    }
+                                }
+                                .font(.caption)
+                                .fontWeight(.bold)
+                                .foregroundStyle(Color.cwPrimary)
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .background(Color.cwSurface)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
                         }
 
                         Divider()
 
                         Button("Done") {
-                            onDone()
+                            cleanupImageIfEmpty()
+                            try? modelContext.save()
+                            if savedEntries.isEmpty {
+                                onDone(nil, captureDate)
+                            } else {
+                                let finalMeal = savedEntries.first?.mealType ?? mealType
+                                let finalDate = savedEntries.first?.timestamp ?? captureDate
+                                onDone(finalMeal, finalDate)
+                            }
                             dismiss()
                         }
                         .buttonStyle(.borderedProminent)
@@ -307,6 +375,7 @@ struct EstimationReviewView: View {
                         .padding()
                         .accessibilityIdentifier(AccessibilityID.EstimationReview.doneButton)
                     }
+                    .animation(.snappy, value: lastRemovedItem)
                     .transition(.opacity)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier(AccessibilityID.EstimationReview.successView)
@@ -318,6 +387,7 @@ struct EstimationReviewView: View {
         .onDisappear {
             estimationTask?.cancel()
             estimationTask = nil
+            cleanupImageIfEmpty()
         }
         .task {
             if AdManager.shared.canRequestAds {
@@ -349,13 +419,132 @@ struct EstimationReviewView: View {
                 }
             )
         }
+        .sheet(item: $entryToEdit) { entry in
+            EditFoodEntryView(entry: entry, onSave: {
+                syncAfterManualEdit(entry)
+            })
+        }
     }
+
+    // MARK: - Interactive Result Subviews
+
+    private var portionBar: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Portion Size")
+                .font(.caption)
+                .fontWeight(.semibold)
+                .foregroundStyle(Color.cwTextSecondary)
+
+            HStack(spacing: 6) {
+                ForEach(PortionPreset.allCases) { preset in
+                    Button {
+                        withAnimation(.snappy) {
+                            applyPortion(preset)
+                        }
+                    } label: {
+                        Text(preset.label)
+                            .font(.caption)
+                            .fontWeight(.semibold)
+                            .foregroundStyle(portionPreset == preset ? Color.white : Color.cwTextPrimary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(
+                                Capsule().fill(portionPreset == preset ? Color.cwPrimary : Color.cwSurface)
+                            )
+                            .overlay(
+                                Capsule().stroke(Color.cwPrimary.opacity(portionPreset == preset ? 0 : 0.2), lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(preset.accessibilityLabel)
+                    .accessibilityAddTraits(portionPreset == preset ? [.isSelected] : [])
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(AccessibilityID.EstimationReview.portionPicker)
+    }
+
+    private func interactiveItemCard(_ entry: FoodEntry) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            Button {
+                entryToEdit = entry
+            } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 4) {
+                                Text(entry.name)
+                                    .font(.headline)
+                                    .foregroundStyle(Color.cwTextPrimary)
+                                    .multilineTextAlignment(.leading)
+
+                                Image(systemName: "pencil")
+                                    .font(.caption2)
+                                    .foregroundStyle(Color.cwTextTertiary)
+                            }
+
+                            Text(store.unitSystem.convertQuantity(entry.quantity))
+                                .font(.caption)
+                                .foregroundStyle(Color.cwTextSecondary)
+                        }
+
+                        Spacer(minLength: 8)
+
+                        Text("\(Int(entry.calories)) kcal")
+                            .fontWeight(.bold)
+                            .foregroundStyle(Color.cwPrimary)
+                            .fixedSize()
+                            .contentTransition(.numericText())
+                    }
+
+                    CompactMacroRow(
+                        protein: entry.protein,
+                        carbs: entry.carbs,
+                        fat: entry.fat
+                    )
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Double tap to edit item")
+
+            Button {
+                withAnimation(.snappy) {
+                    removeEntry(entry)
+                }
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.title3)
+                    .foregroundStyle(Color.cwTextTertiary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Remove \(entry.name)")
+            .accessibilityIdentifier(AccessibilityID.EstimationReview.removeItemButton)
+        }
+        .padding(.leading)
+        .padding(.trailing, 4)
+        .padding(.vertical, 12)
+        .cwSurface(role: .row)
+    }
+
+    // MARK: - Estimation & Live Editing Logic
 
     private func estimate() async {
         isLoading = true
         pendingError = nil
         estimationComplete = false
         showDetails = false
+        isSaved = false
+        savedEntries = []
+        savedImageID = nil
+        baseItems = [:]
+        portionPreset = .standard
+        entryToEdit = nil
+        lastRemovedItem = nil
+
         do {
             let estimation = try await env.estimationService.estimateCalories(images: images)
             guard !Task.isCancelled else { return }
@@ -372,7 +561,152 @@ struct EstimationReviewView: View {
             self.estimationComplete = true
         }
     }
-    
+
+    private func applyPortion(_ preset: PortionPreset) {
+        portionPreset = preset
+        let multiplier = preset.rawValue
+        for entry in savedEntries {
+            guard let base = baseItems[entry.id] else { continue }
+            entry.calories = PortionScaler.scaleCalories(base.calories, by: multiplier)
+            entry.quantity = PortionScaler.scaleQuantity(base.quantity, by: multiplier)
+            entry.protein = PortionScaler.scaleMacro(base.protein, by: multiplier)
+            entry.carbs = PortionScaler.scaleMacro(base.carbs, by: multiplier)
+            entry.fat = PortionScaler.scaleMacro(base.fat, by: multiplier)
+        }
+        try? modelContext.save()
+    }
+
+    private func syncAfterManualEdit(_ editedEntry: FoodEntry) {
+        let multiplier = portionPreset.rawValue
+        let oldBase = baseItems[editedEntry.id] ?? EstimationItem(
+            name: editedEntry.name,
+            quantity: PortionScaler.normalizeQuantity(editedEntry.quantity, fromMultiplier: multiplier),
+            calories: max(0, editedEntry.calories / multiplier),
+            confidence: 1.0,
+            protein: editedEntry.protein.map { max(0, $0 / multiplier) },
+            carbs: editedEntry.carbs.map { max(0, $0 / multiplier) },
+            fat: editedEntry.fat.map { max(0, $0 / multiplier) }
+        )
+
+        // Zero-drift base sync: preserve original unrounded base values for any field the user did not alter.
+        let expectedCalories = PortionScaler.scaleCalories(oldBase.calories, by: multiplier)
+        let newBaseCalories = abs(editedEntry.calories - expectedCalories) < 0.001
+            ? oldBase.calories
+            : max(0, editedEntry.calories / multiplier)
+
+        let expectedProtein = PortionScaler.scaleMacro(oldBase.protein, by: multiplier)
+        let newBaseProtein: Double? = (editedEntry.protein == expectedProtein)
+            ? oldBase.protein
+            : editedEntry.protein.map { max(0, $0 / multiplier) }
+
+        let expectedCarbs = PortionScaler.scaleMacro(oldBase.carbs, by: multiplier)
+        let newBaseCarbs: Double? = (editedEntry.carbs == expectedCarbs)
+            ? oldBase.carbs
+            : editedEntry.carbs.map { max(0, $0 / multiplier) }
+
+        let expectedFat = PortionScaler.scaleMacro(oldBase.fat, by: multiplier)
+        let newBaseFat: Double? = (editedEntry.fat == expectedFat)
+            ? oldBase.fat
+            : editedEntry.fat.map { max(0, $0 / multiplier) }
+
+        let expectedQuantity = PortionScaler.scaleQuantity(oldBase.quantity, by: multiplier)
+        let newBaseQuantity = (editedEntry.quantity == expectedQuantity)
+            ? oldBase.quantity
+            : PortionScaler.normalizeQuantity(editedEntry.quantity, fromMultiplier: multiplier)
+
+        baseItems[editedEntry.id] = EstimationItem(
+            id: oldBase.id,
+            name: editedEntry.name,
+            quantity: newBaseQuantity,
+            calories: newBaseCalories,
+            confidence: oldBase.confidence,
+            protein: newBaseProtein,
+            carbs: newBaseCarbs,
+            fat: newBaseFat
+        )
+
+        // Keep sibling items in the scanned meal cohesive if meal type or timestamp changed.
+        for (idx, sibling) in savedEntries.enumerated() where sibling.id != editedEntry.id {
+            sibling.mealType = editedEntry.mealType
+            if abs(sibling.timestamp.timeIntervalSince(editedEntry.timestamp)) > 0.5 {
+                sibling.timestamp = editedEntry.timestamp.addingTimeInterval(Double(idx) * 0.001)
+            }
+        }
+        try? modelContext.save()
+    }
+
+    private func removeEntry(_ entry: FoodEntry) {
+        let originalIndex = savedEntries.firstIndex(where: { $0.id == entry.id }) ?? 0
+        let multiplier = portionPreset.rawValue
+        let baseItem = baseItems[entry.id] ?? EstimationItem(
+            name: entry.name,
+            quantity: PortionScaler.normalizeQuantity(entry.quantity, fromMultiplier: multiplier),
+            calories: max(0, entry.calories / multiplier),
+            confidence: 1.0,
+            protein: entry.protein.map { max(0, $0 / multiplier) },
+            carbs: entry.carbs.map { max(0, $0 / multiplier) },
+            fat: entry.fat.map { max(0, $0 / multiplier) }
+        )
+
+        lastRemovedItem = RemovedScanItem(
+            baseItem: baseItem,
+            originalIndex: originalIndex,
+            name: entry.name,
+            mealName: entry.mealName,
+            mealType: entry.mealType,
+            timestamp: entry.timestamp
+        )
+
+        savedEntries.removeAll { $0.id == entry.id }
+        baseItems.removeValue(forKey: entry.id)
+        modelContext.delete(entry)
+        try? modelContext.save()
+
+        AccessibilityNotification.Announcement("Removed \(entry.name)").post()
+    }
+
+    private func undoRemove() {
+        guard let snapshot = lastRemovedItem else { return }
+        let multiplier = portionPreset.rawValue
+
+        // Inherit any meal metadata edits made on surviving siblings while this item was removed.
+        let currentMealName = savedEntries.first?.mealName ?? snapshot.mealName
+        let currentMealType = savedEntries.first?.mealType ?? snapshot.mealType
+        let currentTimestamp = savedEntries.first?.timestamp ?? snapshot.timestamp
+
+        let restored = FoodEntry(
+            name: snapshot.baseItem.name,
+            calories: PortionScaler.scaleCalories(snapshot.baseItem.calories, by: multiplier),
+            quantity: PortionScaler.scaleQuantity(snapshot.baseItem.quantity, by: multiplier),
+            timestamp: currentTimestamp,
+            protein: PortionScaler.scaleMacro(snapshot.baseItem.protein, by: multiplier),
+            carbs: PortionScaler.scaleMacro(snapshot.baseItem.carbs, by: multiplier),
+            fat: PortionScaler.scaleMacro(snapshot.baseItem.fat, by: multiplier),
+            imageID: savedImageID,
+            mealName: currentMealName,
+            mealType: currentMealType
+        )
+        modelContext.insert(restored)
+        try? modelContext.save()
+
+        baseItems[restored.id] = snapshot.baseItem
+        let insertIndex = min(snapshot.originalIndex, savedEntries.count)
+        savedEntries.insert(restored, at: insertIndex)
+        lastRemovedItem = nil
+
+        AccessibilityNotification.Announcement("Restored \(snapshot.name)").post()
+    }
+
+    private func cleanupImageIfEmpty() {
+        guard isSaved, savedEntries.isEmpty, let imageID = savedImageID else { return }
+        ImageStorage.shared.deleteIfUnreferenced(
+            imageID: imageID,
+            excluding: [],
+            in: modelContext
+        )
+        savedImageID = nil
+    }
+
     private func macroLabel(_ label: String, grams: Double, cals: Double, totalCals: Double, color: Color) -> some View {
         let pct = totalCals > 0 ? Int((cals / totalCals * 100).rounded()) : 0
         return VStack(spacing: 2) {
@@ -395,29 +729,39 @@ struct EstimationReviewView: View {
     }
 
     private func saveToHistory(_ result: EstimationResult) {
-        var savedImageID: UUID? = nil
+        var imageID: UUID? = nil
         if let firstImageData = images.first {
             let id = UUID()
             if ImageStorage.shared.save(firstImageData, id: id) {
-                savedImageID = id
+                imageID = id
             }
         }
+        self.savedImageID = imageID
 
-        for item in result.items {
+        var createdEntries: [FoodEntry] = []
+        var newBaseItems: [UUID: EstimationItem] = [:]
+
+        for (idx, item) in result.items.enumerated() {
             let entry = FoodEntry(
                 name: item.name,
                 calories: item.calories,
                 quantity: item.quantity,
-                timestamp: captureDate,
+                timestamp: captureDate.addingTimeInterval(Double(idx) * 0.001),
                 protein: item.protein,
                 carbs: item.carbs,
                 fat: item.fat,
-                imageID: savedImageID,
+                imageID: imageID,
                 mealName: result.mealName,
                 mealType: mealType
             )
             modelContext.insert(entry)
+            createdEntries.append(entry)
+            newBaseItems[entry.id] = item
         }
+
+        self.savedEntries = createdEntries
+        self.baseItems = newBaseItems
+        try? modelContext.save()
     }
 }
 

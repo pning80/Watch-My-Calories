@@ -128,14 +128,22 @@ struct HeroSummaryCard: View {
     var consumed: Double {
         entries.reduce(0) { $0 + $1.calories }
     }
-    
+
+    private var budget: CalorieBudget {
+        CalorieBudget(
+            targetCalories: targetCalories,
+            burnedCalories: burnedCalories,
+            consumedCalories: consumed
+        )
+    }
+
     // Earned-calories model: HealthKit "burned" extends the day's calorie budget.
     var effectiveGoal: Double {
-        max(targetCalories + burnedCalories, 0)
+        budget.effectiveGoal
     }
 
     var isOver: Bool {
-        effectiveGoal > 0 && consumed > effectiveGoal
+        budget.isOver
     }
 
     /// One self-consistent color for the ring + center number across states.
@@ -151,15 +159,14 @@ struct HeroSummaryCard: View {
         }
         return "\(eaten) of \(goal) kilocalories eaten, \(Int(max(remaining, 0))) remaining"
     }
-    
+
     var progress: Double {
-        guard effectiveGoal > 0 else { return 0 }
-        return min(consumed / effectiveGoal, 1.0)
+        budget.progress
     }
-    
+
     /// Signed remaining — negative once the user is over the effective goal.
     var remaining: Double {
-        effectiveGoal - consumed
+        budget.remaining
     }
 
     // Macro totals
@@ -578,6 +585,8 @@ struct FoodEntryGroupCard: View {
     var onEditGroup: (([FoodEntry]) -> Void)? = nil
     var onView: ((FoodEntry) -> Void)? = nil
     var onViewGroup: (([FoodEntry]) -> Void)? = nil
+    var onLogAgain: ((FoodEntry, Bool) -> Void)? = nil
+    var onLogAgainGroup: (([FoodEntry]) -> Void)? = nil
     var onDelete: ((FoodEntry) -> Void)? = nil
     var onDeleteGroup: (([FoodEntry]) -> Void)? = nil
 
@@ -683,6 +692,13 @@ struct FoodEntryGroupCard: View {
                         } label: {
                             Label("Edit", systemImage: "pencil")
                         }
+                        if let onLogAgainGroup {
+                            Button {
+                                onLogAgainGroup(group.items)
+                            } label: {
+                                Label("Log Again Today", systemImage: "arrow.clockwise.circle")
+                            }
+                        }
                         Button(role: .destructive) {
                             onDeleteGroup?(group.items)
                         } label: {
@@ -702,6 +718,13 @@ struct FoodEntryGroupCard: View {
                                 onEdit?(item)
                             } label: {
                                 Label("Edit", systemImage: "pencil")
+                            }
+                            if let onLogAgain {
+                                Button {
+                                    onLogAgain(item, true)
+                                } label: {
+                                    Label("Log Again Today", systemImage: "arrow.clockwise.circle")
+                                }
                             }
                             Button(role: .destructive) {
                                 onDelete?(item)
@@ -756,6 +779,14 @@ struct FoodEntryGroupCard: View {
                             } label: {
                                 Label("Edit", systemImage: "pencil")
                             }
+                            if let onLogAgain {
+                                Button {
+                                    // Sub-item re-log clears group mealName/photo so Today shows the dish itself.
+                                    onLogAgain(item, false)
+                                } label: {
+                                    Label("Log Again Today", systemImage: "arrow.clockwise.circle")
+                                }
+                            }
                             Button(role: .destructive) {
                                 onDelete?(item)
                             } label: {
@@ -793,6 +824,8 @@ struct MealSection: View {
     var onEditGroup: (([FoodEntry]) -> Void)? = nil
     var onView: ((FoodEntry) -> Void)? = nil
     var onViewGroup: (([FoodEntry]) -> Void)? = nil
+    var onLogAgain: ((FoodEntry, Bool) -> Void)? = nil
+    var onLogAgainGroup: (([FoodEntry]) -> Void)? = nil
     @Environment(\.modelContext) private var modelContext
     
     var totalCalories: Double {
@@ -863,24 +896,29 @@ struct MealSection: View {
                         onEditGroup: onEditGroup,
                         onView: onView,
                         onViewGroup: onViewGroup,
+                        onLogAgain: onLogAgain,
+                        onLogAgainGroup: onLogAgainGroup,
                         onDelete: { item in
                             if let imageID = item.imageID {
-                                let otherEntries = entries.filter { $0.imageID == imageID && $0.id != item.id }
-                                if otherEntries.isEmpty {
-                                    ImageStorage.shared.delete(id: imageID)
-                                }
+                                ImageStorage.shared.deleteIfUnreferenced(
+                                    imageID: imageID,
+                                    excluding: [item.id],
+                                    in: modelContext
+                                )
                             }
                             modelContext.delete(item)
                         },
                         onDeleteGroup: { items in
                             let deletingIDs = Set(items.map { $0.id })
+                            let uniqueImageIDs = Set(items.compactMap(\.imageID))
+                            for imageID in uniqueImageIDs {
+                                ImageStorage.shared.deleteIfUnreferenced(
+                                    imageID: imageID,
+                                    excluding: deletingIDs,
+                                    in: modelContext
+                                )
+                            }
                             for item in items {
-                                if let imageID = item.imageID {
-                                    let otherEntries = entries.filter { $0.imageID == imageID && !deletingIDs.contains($0.id) }
-                                    if otherEntries.isEmpty {
-                                        ImageStorage.shared.delete(id: imageID)
-                                    }
-                                }
                                 modelContext.delete(item)
                             }
                         }
@@ -898,24 +936,30 @@ struct EditFoodEntryView: View {
     @Environment(\.dismiss) private var dismiss
     
     let entry: FoodEntry
+    var onSave: (() -> Void)?
+    private let initialTimestamp: Date
     
     @State private var name: String
     @State private var mealName: String
     @State private var caloriesText: String
     @State private var quantity: String
     @State private var mealType: MealType
+    @State private var timestamp: Date
     @State private var proteinText: String
     @State private var carbsText: String
     @State private var fatText: String
     @State private var showNutrition: Bool
 
-    init(entry: FoodEntry) {
+    init(entry: FoodEntry, onSave: (() -> Void)? = nil) {
         self.entry = entry
+        self.onSave = onSave
+        self.initialTimestamp = entry.timestamp
         _name = State(initialValue: entry.name)
         _mealName = State(initialValue: entry.mealName ?? "")
         _caloriesText = State(initialValue: String(format: "%g", entry.calories))
         _quantity = State(initialValue: entry.quantity)
         _mealType = State(initialValue: entry.mealType)
+        _timestamp = State(initialValue: entry.timestamp)
         _proteinText = State(initialValue: entry.protein.map { String(format: "%g", $0) } ?? "")
         _carbsText = State(initialValue: entry.carbs.map { String(format: "%g", $0) } ?? "")
         _fatText = State(initialValue: entry.fat.map { String(format: "%g", $0) } ?? "")
@@ -969,7 +1013,7 @@ struct EditFoodEntryView: View {
                         .cwCard()
                         .padding(.horizontal)
 
-                        // Meal type picker
+                        // Meal type & date picker
                         VStack(alignment: .leading, spacing: 12) {
                             Text("Meal")
                                 .font(.headline)
@@ -981,6 +1025,15 @@ struct EditFoodEntryView: View {
                                 }
                             }
                             .pickerStyle(.segmented)
+
+                            DatePicker(
+                                "Date & Time",
+                                selection: $timestamp,
+                                in: ...max(Date(), initialTimestamp),
+                                displayedComponents: [.date, .hourAndMinute]
+                            )
+                            .font(.subheadline)
+                            .tint(Color.cwPrimary)
                         }
                         .cwCard()
                         .padding(.horizontal)
@@ -1048,6 +1101,7 @@ struct EditFoodEntryView: View {
         entry.calories = Double(caloriesText) ?? 0
         entry.quantity = quantity.trimmingCharacters(in: .whitespaces)
         entry.mealType = mealType
+        entry.timestamp = timestamp
         
         if let p = Double(proteinText) {
             entry.protein = p
@@ -1067,6 +1121,7 @@ struct EditFoodEntryView: View {
             entry.fat = nil
         }
 
+        onSave?()
         dismiss()
     }
 }
@@ -1078,9 +1133,11 @@ struct EditMealGroupView: View {
     @Environment(\.modelContext) private var modelContext
 
     let entries: [FoodEntry]
+    private let initialTimestamp: Date
 
     @State private var mealName: String
     @State private var mealType: MealType
+    @State private var timestamp: Date
     @State private var itemStates: [ItemEditState]
 
     struct ItemEditState: Identifiable {
@@ -1096,8 +1153,11 @@ struct EditMealGroupView: View {
 
     init(entries: [FoodEntry]) {
         self.entries = entries
+        let initial = entries.first?.timestamp ?? Date()
+        self.initialTimestamp = initial
         _mealName = State(initialValue: entries.first?.mealName ?? "")
         _mealType = State(initialValue: entries.first?.mealType ?? .snack)
+        _timestamp = State(initialValue: initial)
         _itemStates = State(initialValue: entries.map { entry in
             ItemEditState(
                 id: entry.persistentModelID,
@@ -1152,6 +1212,15 @@ struct EditMealGroupView: View {
                                     }
                                 }
                                 .pickerStyle(.segmented)
+
+                                DatePicker(
+                                    "Date & Time",
+                                    selection: $timestamp,
+                                    in: ...max(Date(), initialTimestamp),
+                                    displayedComponents: [.date, .hourAndMinute]
+                                )
+                                .font(.subheadline)
+                                .tint(Color.cwPrimary)
                             }
                         }
                         .cwCard()
@@ -1243,10 +1312,15 @@ struct EditMealGroupView: View {
     private func save() {
         let updatedMealName = mealName.trimmingCharacters(in: .whitespaces)
         let newMealNameValue: String? = updatedMealName.isEmpty ? nil : updatedMealName
+        let didChangeTimestamp = abs(timestamp.timeIntervalSince(initialTimestamp)) > 0.5
 
-        for (entry, state) in zip(entries, itemStates) {
+        for (idx, pair) in zip(entries, itemStates).enumerated() {
+            let (entry, state) = pair
             entry.mealName = newMealNameValue
             entry.mealType = mealType
+            if didChangeTimestamp {
+                entry.timestamp = timestamp.addingTimeInterval(Double(idx) * 0.001)
+            }
             entry.name = state.name.trimmingCharacters(in: .whitespaces)
             entry.calories = Double(state.caloriesText) ?? 0
             entry.quantity = state.quantity.trimmingCharacters(in: .whitespaces)
